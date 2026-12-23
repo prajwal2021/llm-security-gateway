@@ -136,8 +136,9 @@ deployment holds about 64 MB.
 | Either check fires | jackhhao | 262 | 0.878 | 0.878 | 0.956 |
 
 Read these with their caveats. The injection model is a public fine-tune and
-these benchmarks may overlap its training data. Recall on `deepset` is 0.37:
-that set is heavy with German and indirect phrasings the model misses. The
+these benchmarks may overlap its training data. Recall on `deepset` is 0.37;
+that set includes German prompts and the model is English-centric, which is a
+likely cause, though the eval does not break recall down by language. The
 jailbreak check is zero-shot; its label set was chosen on the train split and
 the test split scored once. Benchmarks also flatter false positives: on the
 live deployment the injection model blocked "Q3: what is the capital of
