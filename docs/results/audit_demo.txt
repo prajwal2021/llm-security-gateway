@@ -1,0 +1,28 @@
+$ auditctl verify
+OK    acme         rows=34 head_seq=34 tree_heads_verified=0
+OK    globex       rows=2 head_seq=2 tree_heads_verified=0
+OK    hooli        rows=10 head_seq=10 tree_heads_verified=0
+OK    initech      rows=2 head_seq=2 tree_heads_verified=0
+OK    umbrella     rows=2 head_seq=2 tree_heads_verified=0
+
+$ auditctl checkpoint
+tree head  acme         size=34 root=21375869cab26e46
+tree head  globex       size=2 root=3e1b76fb16bcadaf
+tree head  hooli        size=10 root=cb20afbcf30170b2
+tree head  initech      size=2 root=a0ea958f5604bee3
+tree head  umbrella     size=2 root=a7f460d539a9cbd7
+
+$ auditctl prove -tenant acme -seq 3 > proof.json
+  record     : request.decision 01a2a1a7-3fa2-71f4-bad4-11b94e87b382
+  tree size  : 34  inclusion proof: 6 hashes
+
+$ AUDIT_PUBLIC_KEY=$(auditctl pubkey) auditctl verify-proof < proof.json     # no database access
+VALID  tenant=acme seq=3 is entry 3 of 34 in the signed log
+
+# someone edits the proof so the decision reads "allow" instead of what was logged
+INVALID  record is not included in the signed tree head
+
+# a database superuser disables the append-only trigger and rewrites a row
+$ auditctl verify -tenant acme
+FAIL  acme         rows=2  audit chain broken: tenant=acme seq=3: stored hash does not match row contents (this row was altered)
+(exit status 1)

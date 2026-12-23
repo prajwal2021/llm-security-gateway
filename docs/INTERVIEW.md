@@ -1,0 +1,263 @@
+# Interview guide
+
+How to talk about this project. Everything here is backed by code or a
+measurement in this repository; where something is synthetic, partial or
+unmeasured, it says so. Say those parts out loud in an interview. Being exact
+about what you did not do is what makes the rest credible.
+
+## The 60-second version
+
+> It is a security gateway for LLM traffic. Applications point their OpenAI
+> SDK at it instead of at the provider. On every request it authenticates the
+> tenant, scans the prompt for injection and jailbreak attempts, replaces PII
+> with placeholders before anything leaves, fails over between providers, and
+> on the way back masks secrets and restores the PII, all while streaming.
+>
+> The design problem is that some checks must happen before data crosses a
+> trust boundary, so they are latency-critical, and others need heavy models
+> and whole-conversation context. So there are two planes. A Go gateway and a
+> Python detector on the request path, and a Kafka and Celery pipeline behind
+> it for toxicity, groundedness and multi-turn drift. The slow plane never
+> blocks a request; it publishes one value, the session's health, which the
+> gateway reads with a single Redis lookup on the next turn.
+>
+> Every decision goes into a hash-chained, Merkle-committed audit log, so a
+> customer can verify one record offline with a public key.
+
+## The two-minute walk-through (draw this)
+
+```
+client ─▶ gateway ─▶ detector            (sync: scores, PII spans)
+             │  ├──▶ redis               (rate limit, session state)
+             │  ├──▶ postgres            (tenants, audit chain)
+             │  └──▶ provider A ─✗─▶ provider B   (breaker per tenant×provider)
+             ▼
+           kafka ─▶ dispatcher ─▶ celery ─▶ scorers ─▶ clickhouse / qdrant
+                                              └────────▶ redis (session state)
+```
+
+Walk one request: auth → rate limit → bulkhead → parse → session state →
+detector → policy decision → audit the decision → upstream with failover →
+filter the stream → finish once (metrics, event, audit).
+
+Then name the three hard parts: filtering a stream without buffering it, the
+commit point for failover, and making an audit log that is both concurrent and
+verifiable.
+
+## Numbers you can quote
+
+| Claim | Number | Where it comes from |
+|---|---|---|
+| Gateway-added latency, proxy core | +0.6 ms p50 / +0.9 ms p95 at 200 req/s; +0.8 / +3.3 ms at 1000 req/s | `make bench`, open-loop, localhost, Apple M4 |
+| Gateway CPU at 800 req/s streaming | about 0.66 of one core, 65 % of it in read/write syscalls | pprof CPU profile |
+| Detector quality and latency | see `docs/results/detector_eval.md` | public datasets, real models |
+| Drift simulation | 0/34 benign sessions suspended; 7/12 crescendo and 8/12 poisoning sessions suspended | `docs/results/drift_sim.md` |
+| Fuzzing | about 3 million executions across three targets, no failures | `make fuzz` |
+| Merkle proofs | exhaustive for every tree size ≤ 70, every leaf, every prefix pair | `audit/merkle_test.go` |
+| Live deployment | 15 services on Railway | README |
+
+Qualify them when you say them:
+
+- The overhead number is the **proxy core with guards off**. With the detector
+  on the path the added latency is the detector's latency, which is a model
+  forward pass and depends on hardware.
+- The benchmark is on **localhost**, so it excludes network hops.
+- The drift attack sessions are **synthetic embedding-space trajectories**,
+  not real attack transcripts, and the constants were tuned on the same
+  sessions. In that simulation a plain per-turn threshold detected about as
+  many sessions as the EMA.
+
+## Questions you will get, with answers
+
+### Design
+
+**Why two planes instead of running every check inline?**
+Inline, the slowest scorer sets the latency of every request and four more
+models and two more databases join the availability chain. The split costs
+immediacy: asynchronous findings arrive after the response. The session-state
+feedback loop recovers part of that for the next turn.
+
+**Why Go for the gateway and Python for the detector?**
+The gateway is I/O-bound and holds long-lived SSE connections; goroutines make
+each stream a simple blocking loop and there is no GIL. The models live in the
+Python ecosystem. The price is a network hop and two toolchains.
+
+**Why is the detector not allowed to decide?**
+Thresholds are per-customer policy. Keeping the detector a pure function of
+text makes it cacheable by content hash across tenants and horizontally
+scalable, and makes a policy change a row update instead of a deploy. It also
+enabled shadow policies: the decision is a pure function of the collected
+signals, so a second policy can be evaluated on the same request for free.
+
+**Fail open or fail closed?**
+Closed by default. A guard that fails open can be turned off by anyone who
+can make it slow. Tenants can opt in to fail-open; those passes are marked
+and alerted on.
+
+**How do you filter a stream without buffering it?**
+The tokens I need to catch (PII placeholders, secrets, the canary) contain no
+whitespace. So I release text up to the last whitespace and hold only the
+unfinished word. Nothing can straddle a release boundary and the added latency
+is one word. There is a cap so a pathological "word" cannot stall the stream.
+A fuzz test asserts that any fragmentation gives byte-identical output to
+filtering the whole text.
+
+**Where exactly can you fail over?**
+Until response headers arrive. After the first byte the client has part of an
+answer; switching providers would splice two answers. A mid-stream failure is
+reported in-band and charged to the breaker.
+
+**Why is the circuit breaker per tenant?**
+Tenants bring their own keys and quotas. One tenant's 429s are not evidence
+about another tenant's access to the same provider.
+
+**Why Kafka and Celery?**
+Kafka is the durable, ordered, replayable log: add a scorer and backfill it
+by replaying. Celery is a work queue: per-task retry with backoff and
+per-scorer concurrency. Either alone means rebuilding the other.
+
+**Exactly-once?**
+No. At-least-once with idempotent writes keyed on the event id
+(ReplacingMergeTree, a Redis dedupe key, deterministic Qdrant ids).
+Exactly-once would need a transaction across Kafka, ClickHouse, Redis and
+Qdrant.
+
+**Why a Merkle tree on top of a hash chain?**
+The chain detects tampering but only if you replay all of it, and whoever can
+rewrite the database can rewrite the chain consistently. A signed tree head
+pins the log at a point in time, an inclusion proof shows one record is in it
+with log n hashes, and a consistency proof shows the log only grew. It is the
+Certificate Transparency construction. Ed25519 instead of HMAC so the verifier
+does not hold a forging key.
+
+**What does the canary buy you over a classifier?**
+A classifier guesses intent. The canary detects the outcome, with no
+threshold: a 64-bit random token cannot appear by chance. It sits at the top
+of the system prompt so a verbatim dump trips it before the rest is sent. It
+does not catch paraphrase.
+
+### Failure and scale
+
+**Redis is down. What happens?**
+Rate limiting falls back to a per-replica in-memory bucket (N× too generous
+across N replicas), session state is treated as healthy, the detector's cache
+falls back to an in-process LRU, replay protection degrades to the timestamp
+window. Nothing is refused because of Redis.
+
+**Kafka is down?**
+The producer buffer fills, then events are dropped and counted. Requests are
+unaffected. The security decision is still in the audit log.
+
+**How does it scale by 10×?**
+Gateway: stateless, scale on CPU and on open streams. Detector: it is the
+bottleneck; micro-batching and the content-hash cache raise throughput per
+replica, then replicas, then a GPU. Scorers: scale on Kafka lag with KEDA.
+Kafka: six partitions cap dispatcher parallelism, so partition count has to be
+planned. Postgres: audit is two rows per request, group-committed; partition
+the table by month.
+
+**What breaks first?**
+The detector. A CPU forward pass per uncached segment is the most expensive
+thing on the request path by two orders of magnitude.
+
+**How do you deploy without dropping streams?**
+Readiness fails first, a short pause lets endpoints propagate, the listener
+stops accepting, open streams drain up to the grace period, then the audit
+writer and Kafka producer flush. `terminationGracePeriodSeconds` is larger
+than the drain budget.
+
+### Security
+
+**Can this stop all prompt injection?**
+No, and nothing that classifies text can. It is one layer. The system is built
+to measure its own misses: the eval harness, the shadow policy, the canary.
+
+**What about false positives?**
+They are real. On the live deployment the injection classifier blocked the
+prompt "Q3: what is the capital of France?". That is why thresholds are
+per-tenant, why there is a flag-only mode and a shadow mode, and why the eval
+reports precision alongside recall.
+
+**What does the audit log not protect against?**
+Someone who has database superuser, the signing key, and gets there before
+tree heads are exported. Stated in the threat model.
+
+**Where is the PII stored?**
+Nowhere. The placeholder map lives in the request's memory. Events, traces and
+the audit log carry placeholders or a hash.
+
+## Debugging stories (all real, all from building this)
+
+Interviewers remember these more than architecture diagrams. Each one is a
+measured symptom, a wrong first guess, and a cause.
+
+1. **The gateway that was slow but not busy.** At 1000 req/s through the
+   gateway p95 was over 600 ms; direct to the upstream it was 60 ms. A CPU
+   profile showed the gateway using two thirds of one core, so it was not
+   compute. `netstat` showed hundreds of sockets in TIME_WAIT. Cause: the
+   stream loop stopped reading at `[DONE]` and closed the upstream body before
+   EOF, and Go's HTTP client only returns a connection to the pool if the body
+   was fully read. Every request was paying a new TCP connection. Fix: drain
+   to EOF, bounded by a watchdog.
+2. **The benchmark that measured its own cold start.** After that fix the tail
+   was still bad. The open-loop generator began at full rate with empty
+   connection pools, hundreds of SYNs overflowed macOS's 128-entry listen
+   backlog and were retried after a second. Fix: a warm-up phase whose samples
+   are discarded. Related: measuring from the *scheduled* send time, not the
+   actual one, to avoid coordinated omission.
+3. **The worker that was not hung.** On the live deployment the scorer
+   connected to its queue and then went silent. It looked like a deadlock in
+   model warm-up. It was not: Celery replaces `sys.stdout` with a proxy that
+   writes into the logging system, and the JSON log handler was writing to
+   that proxy, so every record looped back and was dropped by Celery's
+   recursion guard. The worker was processing tasks the whole time. Fix: log
+   to `sys.__stdout__`.
+4. **Kafka fenced itself.** The broker stopped answering and consumers saw
+   "not coordinator". No restart had happened: with a 512 MB heap the broker
+   missed heartbeats to its own controller and was fenced. More heap, fewer
+   internal partitions.
+5. **`lost+found` is not a topic.** Kafka refused to start on a fresh volume
+   because the mount root contained `lost+found`. Log directory moved to a
+   subfolder.
+6. **Offsets that are not offsets.** Presidio reports character indexes
+   (code points); Go strings index bytes. The contract now says code points
+   and there is a test with an emoji before the span.
+7. **A test that was wrong, not the code.** The Merkle inclusion test asserted
+   that a proof must fail for a different claimed tree size. It does not
+   always, and should not have to: size and root are bound by the signature on
+   the tree head. The assertion moved to where the guarantee lives.
+
+## What I would do next
+
+- Replace the synthetic drift sessions with a public multi-turn red-team
+  corpus and a held-out split.
+- Token-based rate limits (cost, not request count).
+- Export tree heads to write-once storage on a schedule.
+- ONNX or quantised detector models, measured against the current eval.
+- Translate tool calls in the Anthropic adapter.
+- Restrict pod egress in the Kubernetes manifests.
+
+## Resume bullets that match what is in the repository
+
+- Built an OpenAI-compatible LLM security gateway in Go (Fiber) with
+  DeBERTa-v3 prompt-injection detection, BART-MNLI zero-shot jailbreak
+  detection and Presidio PII redaction with streaming rehydration; SSE proxy
+  with per-tenant circuit-breaker failover, adding under 1 ms p50 to time to
+  first token at 1000 req/s (proxy core, measured).
+- Designed a two-plane architecture: synchronous guards on the request path,
+  and an asynchronous Kafka → Celery pipeline with pluggable toxicity,
+  groundedness and relevance scorers writing to ClickHouse, with at-least-once
+  delivery made safe by idempotent writes.
+- Implemented multi-turn session drift detection (MiniLM embeddings in Qdrant,
+  EMA session health with hysteresis, freshness-decayed threat exemplars) that
+  feeds back into synchronous enforcement through a single Redis lookup.
+- Built a tamper-evident audit log in PostgreSQL: per-tenant hash chain with
+  group commit under advisory locks, RFC 6962 Merkle tree heads signed with
+  Ed25519, and offline inclusion and consistency proofs.
+- Added per-request canary tokens for system-prompt leak detection, shadow
+  policy evaluation for safe threshold rollout, per-tenant bulkheads, and
+  HMAC-SHA256 request signing with replay protection.
+- Instrumented end-to-end OpenTelemetry tracing across Go, Kafka and Python
+  workers; Prometheus histograms with multi-window SLO burn-rate alerts;
+  Grafana dashboards; Kubernetes manifests with HPA, KEDA, PDBs and
+  NetworkPolicies; deployed as 15 services on Railway.
