@@ -884,19 +884,23 @@ func TestShutdownDrainsOpenStreams(t *testing.T) {
 
 func TestOversizedBodyIsRejectedInOpenAIFormat(t *testing.T) {
 	h := newHarness(t)
-	big := chatBody(strings.Repeat("x", 2<<20), false) // harness limit is 1 MiB
 
-	// Expect: 100-continue makes the client wait for the server's verdict
-	// before sending the body. Without it the server answers 413 and closes
-	// while the client is still writing two megabytes, and whether the client
-	// sees the response or a connection reset is a race.
-	req, _ := http.NewRequest(http.MethodPost, h.url+"/v1/chat/completions", strings.NewReader(big))
-	req.Header.Set("Authorization", "Bearer "+keyStrict)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Expect", "100-continue")
-	resp, err := (&http.Client{Transport: &http.Transport{ExpectContinueTimeout: 5 * time.Second}}).Do(req)
+	// Spoken over a raw connection: declare a body twice the limit, send only
+	// its first bytes, and read the verdict. Using an HTTP client here is a
+	// race, because the server rightly answers and closes while the client is
+	// still writing megabytes, and the client may report the reset instead of
+	// the response. The server must decide from Content-Length alone.
+	conn, err := net.Dial("tcp", strings.TrimPrefix(h.url, "http://"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	fmt.Fprintf(conn, "POST /v1/chat/completions HTTP/1.1\r\nHost: gateway\r\nAuthorization: Bearer %s\r\n"+
+		"Content-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", keyStrict, 2<<20, `{"model":"m","messages":[{"role":"user","content":"`)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no response to an oversized request: %v", err)
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
