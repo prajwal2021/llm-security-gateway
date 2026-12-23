@@ -68,7 +68,8 @@ def _on_ready(**_: Any) -> None:
     import os
     import sys
 
-    if (every := int(os.environ.get("LLMSEC_DEBUG_STACKS", "0"))) > 0:
+    # The real stderr, not sys.stderr: faulthandler needs a file descriptor.
+    if (every := int(os.environ.get("LLMSEC_DEBUG_STACKS", "0"))) > 0 and sys.__stderr__ is not None:
         faulthandler.dump_traceback_later(every, repeat=True, file=sys.__stderr__)
     from .logs import configure_logging
     from .metrics import start_admin_server
