@@ -71,9 +71,6 @@ func NewRouter(providers []Provider, bcfg breaker.Config, headerTimeout time.Dur
 	return r
 }
 
-// Has reports whether a provider name is configured.
-func (r *Router) Has(name string) bool { _, ok := r.providers[name]; return ok }
-
 // retryable reports whether a status means "this provider cannot serve right
 // now" as opposed to "this request is wrong". Only the former justifies
 // spending another provider's quota on the same request, and only the former

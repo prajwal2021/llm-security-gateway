@@ -30,8 +30,9 @@ type entry struct {
 // latency to every response. Group commit pays one fsync for many records.
 //
 // Durability trade-off, stated plainly: in async mode a record sits in memory
-// for up to `linger` before it is durable, so a hard crash can lose the last
-// few milliseconds of audit records. Tenants that cannot accept that set
+// for up to `linger` before it is durable (longer while the store is
+// unreachable and the writer is retrying), so a hard crash of the gateway
+// loses whatever is queued at that moment. Tenants that cannot accept that set
 // policy.audit = "sync", and the response is held until the commit returns.
 type Writer struct {
 	store    Store
@@ -175,21 +176,52 @@ func (w *Writer) commit(batch []entry) {
 	}
 }
 
+// appendWithRetry keeps trying until the batch is committed.
+//
+// An earlier version gave up after four attempts, about one second. A chaos
+// test (stop Postgres for 15 s under traffic) showed what that meant: every
+// audit record from the outage was dropped. The records are small and the
+// queue is bounded, so the better trade is to hold them and keep retrying
+// with capped backoff. While the store is down the queue fills; only when it
+// is full does Append start refusing records, and that is counted and
+// alerted on. Callers that must not proceed without durability use
+// AppendSync, whose context deadline bounds their wait.
+//
+// The loop stops retrying only when the writer is shutting down, and then
+// makes a few final attempts so a clean shutdown does not hang forever on a
+// dead database.
 func (w *Writer) appendWithRetry(tenantID string, rows []*Row) error {
-	var err error
 	backoff := 50 * time.Millisecond
-	for attempt := 0; attempt < 4; attempt++ {
+	lastChance := 0
+	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err = w.store.Append(ctx, tenantID, rows)
+		err := w.store.Append(ctx, tenantID, rows)
 		cancel()
 		if err == nil {
 			return nil
 		}
-		time.Sleep(backoff)
-		backoff *= 4
+		telemetry.AuditRecords.WithLabelValues("retry").Inc()
+		select {
+		case <-w.closing:
+			if lastChance++; lastChance >= 3 {
+				return err
+			}
+		default:
+		}
+		select {
+		case <-time.After(backoff):
+		case <-w.closing:
+		}
+		if backoff *= 2; backoff > maxAuditBackoff {
+			backoff = maxAuditBackoff
+		}
 	}
-	return err
 }
+
+// maxAuditBackoff caps the wait between attempts: long enough not to hammer a
+// recovering database, short enough that records land within seconds of it
+// coming back.
+const maxAuditBackoff = 2 * time.Second
 
 // Close stops accepting work and commits everything already queued.
 func (w *Writer) Close(ctx context.Context) error {

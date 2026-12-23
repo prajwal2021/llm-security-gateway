@@ -99,14 +99,25 @@ func (m *Message) unmarshal(raw json.RawMessage) error {
 		return errors.New("`content` must be a string or an array of parts")
 	}
 	for i, p := range m.parts {
-		var typ string
-		_ = json.Unmarshal(p["type"], &typ)
-		if typ != "text" {
+		// Any part that carries a string under "text" is treated as text,
+		// whatever its declared type. Keying on type == "text" alone would
+		// leave a hole: a part labelled "input_text" (the Responses API
+		// spelling) or any type the gateway has not heard of would skip the
+		// guards and still be read by an upstream that understands it. The
+		// rule for a security proxy is to inspect what could be text, not
+		// only what announces itself as text.
+		raw, ok := p["text"]
+		if !ok {
 			continue
 		}
 		var s string
-		if err := json.Unmarshal(p["text"], &s); err != nil {
-			return fmt.Errorf("content[%d].text must be a string", i)
+		if err := json.Unmarshal(raw, &s); err != nil {
+			var typ string
+			_ = json.Unmarshal(p["type"], &typ)
+			if typ == "text" {
+				return fmt.Errorf("content[%d].text must be a string", i)
+			}
+			continue // a non-string "text" on some other part type is not prose
 		}
 		m.textIdx = append(m.textIdx, i)
 	}

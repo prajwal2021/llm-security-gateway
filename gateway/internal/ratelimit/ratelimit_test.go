@@ -112,3 +112,30 @@ func TestFallsBackToLocalBucketWhenRedisIsDown(t *testing.T) {
 		t.Fatal("fallback decisions must be marked degraded")
 	}
 }
+
+// --- tests added from mutation testing -----------------------------------
+
+func TestDegradedFlagAndRetryAfter(t *testing.T) {
+	l, mr := setup(t)
+	mr.SetTime(time.Unix(1_800_000_000, 0))
+	ctx := context.Background()
+	// Healthy Redis: decisions are authoritative, not degraded.
+	if d := l.Allow(ctx, "t", 2, 1); !d.Allowed || d.Degraded {
+		t.Fatalf("redis up: %+v", d)
+	}
+	if d := l.Allow(ctx, "t", 2, 1); d.Allowed || d.Degraded || d.RetryAfter != 500*time.Millisecond {
+		t.Fatalf("redis up, bucket empty at 2 rps: %+v (want RetryAfter 500ms)", d)
+	}
+	// No Redis configured at all: the local bucket is the intended mode, so it is not "degraded".
+	local := New(nil, time.Second)
+	if d := local.Allow(ctx, "t", 4, 1); !d.Allowed || d.Degraded {
+		t.Fatalf("local-only allowed: %+v", d)
+	}
+	if d := local.Allow(ctx, "t", 4, 1); d.Allowed || d.Degraded || d.RetryAfter != 250*time.Millisecond {
+		t.Fatalf("local-only rejected at 4 rps: %+v (want RetryAfter 250ms)", d)
+	}
+	// Changing a tenant's limits takes effect on the fallback limiter too.
+	if d := local.Allow(ctx, "t", 4, 5); !d.Allowed {
+		t.Fatalf("raising the burst did not take effect: %+v", d)
+	}
+}

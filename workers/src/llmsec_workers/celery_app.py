@@ -26,6 +26,7 @@ at-least-once, which is why every task is idempotent (see `tasks.py`).
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from celery import Celery
@@ -54,7 +55,10 @@ app.conf.update(
     worker_prefetch_multiplier=1,
     # Must exceed the slowest task plus its queueing; shorter values cause
     # duplicate execution of tasks that are merely slow.
-    broker_transport_options={"visibility_timeout": 600},
+    # How long a task that was delivered but never acknowledged (its worker was
+    # killed) stays invisible before Redis hands it to another worker. This is
+    # the recovery time after a hard scorer crash, so it is a setting.
+    broker_transport_options={"visibility_timeout": int(os.environ.get("LLMSEC_VISIBILITY_TIMEOUT_S", "600"))},
     broker_connection_retry_on_startup=True,
 )
 

@@ -158,10 +158,11 @@ func (b *Breaker) Allow() (Done, error) {
 func (b *Breaker) Fail() {
 	b.mu.Lock()
 	gen := b.generation
-	if b.state == HalfOpen {
-		b.probes++ // balance the decrement in report
-	}
 	b.mu.Unlock()
+	// In half-open any failure reopens the breaker, and reopening resets the
+	// probe counters, so no slot accounting is needed here. (An earlier
+	// version adjusted the counter first; mutation testing showed the
+	// adjustment could be deleted without any observable change.)
 	b.report(gen, false)
 }
 

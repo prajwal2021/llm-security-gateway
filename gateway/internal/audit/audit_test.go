@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"io"
@@ -198,3 +199,192 @@ func TestWriterReportsFullQueue(t *testing.T) {
 type blockingStore struct{ ch chan struct{} }
 
 func (b blockingStore) Append(context.Context, string, []*Row) error { <-b.ch; return nil }
+
+// --- tests added from mutation testing -----------------------------------
+
+// While the store is down the writer keeps the records and keeps trying; a
+// synchronous caller is released by its own deadline, and nothing is lost
+// once the store comes back.
+func TestWriterHoldsRecordsThroughAnOutage(t *testing.T) {
+	store := &outageStore{inner: NewMemStore()}
+	store.down.Store(true)
+	w := NewWriter(store, 64, 8, time.Millisecond, quiet)
+
+	for i := 0; i < 5; i++ {
+		if !w.Append(&Row{TenantID: "t", TS: time.Now(), RequestID: fmt.Sprint(i), Payload: "{}"}) {
+			t.Fatal("queue refused a record while it had room")
+		}
+	}
+	// A caller that needs durability is told it did not get it, promptly.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	err := w.AppendSync(ctx, &Row{TenantID: "t", TS: time.Now(), RequestID: "sync", Payload: "{}"})
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("AppendSync during an outage returned %v, want the caller's deadline", err)
+	}
+	if n := len(store.inner.Rows("t")); n != 0 {
+		t.Fatalf("%d rows written while the store was down", n)
+	}
+	if store.calls.Load() < 2 {
+		t.Fatalf("only %d attempts: the writer is not retrying", store.calls.Load())
+	}
+
+	store.down.Store(false) // the database comes back
+	deadline := time.Now().Add(5 * time.Second)
+	for len(store.inner.Rows("t")) < 6 && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	rows := store.inner.Rows("t")
+	if len(rows) != 6 {
+		t.Fatalf("%d of 6 records survived the outage", len(rows))
+	}
+	if err := verify("t", rows); err != nil {
+		t.Fatalf("chain after recovery: %v", err)
+	}
+	if err := w.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Shutdown must not hang forever on a database that never comes back.
+func TestWriterShutdownIsBoundedWhenStoreIsDead(t *testing.T) {
+	store := &outageStore{inner: NewMemStore()}
+	store.down.Store(true)
+	w := NewWriter(store, 16, 8, time.Millisecond, quiet)
+	w.Append(&Row{TenantID: "t", TS: time.Now(), Payload: "{}"})
+	time.Sleep(50 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := w.Close(ctx); err != nil {
+		t.Fatalf("Close did not return within its deadline: %v", err)
+	}
+	if d := time.Since(start); d > 15*time.Second {
+		t.Fatalf("Close took %s with a dead store", d)
+	}
+}
+
+type outageStore struct {
+	inner *MemStore
+	down  atomic.Bool
+	calls atomic.Int32
+}
+
+func (o *outageStore) Append(ctx context.Context, tenant string, rows []*Row) error {
+	o.calls.Add(1)
+	if o.down.Load() {
+		return errors.New("connection refused")
+	}
+	return o.inner.Append(ctx, tenant, rows)
+}
+
+// A batch never exceeds maxBatch, and a full queue is split rather than
+// committed as one oversized transaction.
+func TestWriterRespectsMaxBatch(t *testing.T) {
+	rec := &recordingStore{inner: NewMemStore(), release: make(chan struct{})}
+	w := NewWriter(rec, 64, 4, 50*time.Millisecond, quiet)
+	for i := 0; i < 10; i++ {
+		if !w.Append(&Row{TenantID: "t", TS: time.Now(), Payload: "{}"}) {
+			t.Fatal("queue full")
+		}
+	}
+	close(rec.release)
+	if err := w.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, n := range rec.sizes() {
+		if n > 4 {
+			t.Fatalf("a batch of %d exceeded maxBatch=4: %v", n, rec.sizes())
+		}
+		total += n
+	}
+	if total != 10 || len(rec.inner.Rows("t")) != 10 {
+		t.Fatalf("committed %d of 10 rows in batches %v", total, rec.sizes())
+	}
+}
+
+type recordingStore struct {
+	inner   *MemStore
+	release chan struct{}
+	mu      sync.Mutex
+	batches []int
+}
+
+func (r *recordingStore) Append(ctx context.Context, tenant string, rows []*Row) error {
+	<-r.release // hold the first commit so the rest of the rows queue up behind it
+	r.mu.Lock()
+	r.batches = append(r.batches, len(rows))
+	r.mu.Unlock()
+	return r.inner.Append(ctx, tenant, rows)
+}
+
+func (r *recordingStore) sizes() []int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]int(nil), r.batches...)
+}
+
+func TestVerifierReportsTheExpectedSequence(t *testing.T) {
+	rows := chain(t, "acme", 5)
+	err := verify("acme", append(rows[:2], rows[3:]...))
+	if err == nil || !strings.Contains(err.Error(), "expected 3") {
+		t.Fatalf("the error must name the missing sequence number: %v", err)
+	}
+}
+
+func TestMerkleArgumentValidation(t *testing.T) {
+	leaves := testLeaves(8)
+	root := MerkleRoot(leaves)
+	proof := InclusionProof(7, leaves)
+	if !VerifyInclusion(leaves[7], 7, 8, proof, root) {
+		t.Fatal("last leaf must verify")
+	}
+	for name, idx := range map[string]int{"negative index": -1, "index == size": 8, "index > size": 9} {
+		if VerifyInclusion(leaves[7], idx, 8, proof, root) {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	// Consistency proofs exist only for a strictly smaller, non-empty prefix.
+	for _, m := range []int{-1, 0, 8, 9} {
+		if p := ConsistencyProof(m, leaves); p != nil {
+			t.Errorf("ConsistencyProof(%d, 8 leaves) = %d hashes, want none", m, len(p))
+		}
+	}
+	if len(ConsistencyProof(1, leaves)) == 0 || len(ConsistencyProof(7, leaves)) == 0 {
+		t.Fatal("proofs for m=1 and m=n-1 must exist")
+	}
+	r4 := MerkleRoot(leaves[:4])
+	cases := []struct {
+		name          string
+		first, second int
+		fr, sr        Hash
+		proof         []Hash
+		want          bool
+	}{
+		{"same size, same root", 8, 8, root, root, nil, true},
+		{"same size, different root", 8, 8, r4, root, nil, false},
+		{"same size, non-empty proof", 8, 8, root, root, []Hash{r4}, false},
+		{"first > second", 8, 4, root, r4, nil, false},
+		{"negative first", -1, 8, root, root, nil, false},
+		{"empty tree is a prefix of anything", 0, 8, Hash{}, root, nil, true},
+		{"empty tree with a stray proof", 0, 8, Hash{}, root, []Hash{r4}, false},
+	}
+	for _, c := range cases {
+		if got := VerifyConsistency(c.first, c.second, c.fr, c.sr, c.proof); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestProofRejectsMalformedHex(t *testing.T) {
+	key, _ := KeyFromSeed(make([]byte, 32))
+	p := &Proof{TenantID: "t", Seq: 1, TreeSize: 1, RootHash: "zz", Signature: "00", PrevHash: strings.Repeat("0", 64)}
+	if err := p.Verify(key.Public().(ed25519.PublicKey)); err == nil {
+		t.Fatal("non-hex root accepted")
+	}
+	p.RootHash = strings.Repeat("0", 62) // valid hex, wrong length
+	if err := p.Verify(key.Public().(ed25519.PublicKey)); err == nil {
+		t.Fatal("short root accepted")
+	}
+}

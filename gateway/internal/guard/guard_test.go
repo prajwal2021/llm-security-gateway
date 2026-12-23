@@ -3,6 +3,7 @@ package guard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"strings"
 	"testing"
@@ -386,5 +387,178 @@ func TestCanaryInjectionAndDetection(t *testing.T) {
 	g.Write("An answer that mentions llmsec-canary- but not the token. ")
 	if g.Leaked {
 		t.Fatal("the prefix alone is not the canary")
+	}
+}
+
+// --- tests added from mutation testing -----------------------------------
+
+// The threshold is inclusive: a score exactly at the threshold is acted on.
+// Getting this off by one silently lets the borderline case through.
+func TestThresholdBoundaryIsInclusive(t *testing.T) {
+	p := newTenant(t, `{"providers":["p"],"policy":{"injection":{"threshold":0.8,"action":"block"},"session":{"degraded_factor":0.5,"critical_action":"block"}}}`).Policy
+	for _, tc := range []struct {
+		score   float64
+		session string
+		want    string
+	}{
+		{0.8, SessionHealthy, DecisionBlock},
+		{0.7999999, SessionHealthy, DecisionAllow},
+		{0.4, SessionDegraded, DecisionBlock}, // 0.8 * 0.5, exactly
+		{0.3999999, SessionDegraded, DecisionAllow},
+		{0.4, SessionHealthy, DecisionAllow}, // the factor applies only to degraded sessions
+	} {
+		d, _, _ := Decide(p, Signals{InjectionScore: tc.score, SessionState: tc.session})
+		if d != tc.want {
+			t.Errorf("score=%v session=%s: %s, want %s", tc.score, tc.session, d, tc.want)
+		}
+	}
+}
+
+func TestPIICountsSumAcrossEntityTypes(t *testing.T) {
+	p := newTenant(t, `{"providers":["p"],"policy":{"pii":{"action":"block"}}}`).Policy
+	if d, r, _ := Decide(p, Signals{PIICounts: map[string]int{"PERSON": 0, "EMAIL_ADDRESS": 0}}); d != DecisionAllow {
+		t.Fatalf("zero occurrences must not block: %s %s", d, r)
+	}
+	s := Signals{PIICounts: map[string]int{"PERSON": 2, "EMAIL_ADDRESS": 1, "PHONE_NUMBER": 0}}
+	if s.piiTotal() != 3 {
+		t.Fatalf("piiTotal = %d, want 3", s.piiTotal())
+	}
+	if d, r, _ := Decide(p, s); d != DecisionBlock || r != ReasonPII {
+		t.Fatalf("%s %s", d, r)
+	}
+}
+
+// Only the checks a policy uses are requested from the detector, and the
+// detector is not called at all when there is nothing to check.
+func TestOnlyNeededChecksAreRequested(t *testing.T) {
+	body := `{"model":"m","messages":[{"role":"user","content":"hello"}]}`
+	for cfg, want := range map[string]string{
+		`{"providers":["p"]}`: "injection,jailbreak,pii",
+		`{"providers":["p"],"policy":{"injection":{"threshold":0.5,"action":"off"}}}`:                                                                    "jailbreak,pii",
+		`{"providers":["p"],"policy":{"jailbreak":{"threshold":0.5,"action":"off"},"pii":{"action":"off"}}}`:                                             "injection",
+		`{"providers":["p"],"policy":{"injection":{"threshold":0.5,"action":"off"},"jailbreak":{"threshold":0.5,"action":"off"}}}`:                       "pii",
+		`{"providers":["p"],"policy":{"pii":{"action":"off"}},"shadow_policy":{"pii":{"action":"block"},"injection":{"threshold":0.9,"action":"flag"}}}`: "injection,jailbreak,pii",
+	} {
+		sc := &fakeScanner{fn: scores(0, 0)}
+		Inspect(context.Background(), sc, newTenant(t, cfg), parse(t, body), "r", SessionHealthy)
+		if got := strings.Join(sc.last.Checks, ","); got != want {
+			t.Errorf("checks %q, want %q for %s", got, want, cfg)
+		}
+	}
+
+	allOff := newTenant(t, `{"providers":["p"],"policy":{"injection":{"threshold":0.5,"action":"off"},"jailbreak":{"threshold":0.5,"action":"off"},"pii":{"action":"off"}}}`)
+	sc := &fakeScanner{fn: scores(0.99, 0.99)}
+	if v := Inspect(context.Background(), sc, allOff, parse(t, body), "r", SessionHealthy); sc.calls != 0 || v.Decision != DecisionAllow {
+		t.Fatalf("all checks off: calls=%d decision=%s", sc.calls, v.Decision)
+	}
+	// Checks on, but nothing scannable (only a system prompt): no call either.
+	sc = &fakeScanner{fn: scores(0.99, 0.99)}
+	sysOnly := parse(t, `{"model":"m","messages":[{"role":"system","content":"be nice"},{"role":"user","content":""}]}`)
+	if v := Inspect(context.Background(), sc, newTenant(t, base), sysOnly, "r", SessionHealthy); sc.calls != 0 || v.Decision != DecisionAllow {
+		t.Fatalf("nothing to scan: calls=%d decision=%s", sc.calls, v.Decision)
+	}
+}
+
+// A conversation with more scannable pieces than the detector accepts keeps
+// the most recent ones, and redaction still lands on the right messages.
+func TestSegmentCapKeepsNewestAndAlignsRedaction(t *testing.T) {
+	var msgs []string
+	for i := 0; i < maxSegments+6; i++ {
+		msgs = append(msgs, fmt.Sprintf(`{"role":"user","content":"turn %d"}`, i))
+	}
+	last := len(msgs) - 1
+	msgs[last] = `{"role":"user","content":"mail bob@example.com"}`
+	req := parse(t, `{"model":"m","messages":[`+strings.Join(msgs, ",")+`]}`)
+
+	sc := &fakeScanner{fn: func(r *ScanRequest) (*ScanResponse, error) {
+		out := &ScanResponse{}
+		for _, s := range r.Segments {
+			res := SegmentResult{ID: s.ID, PII: &PIIResult{}}
+			if i := strings.Index(s.Text, "bob@example.com"); i >= 0 {
+				res.PII.Entities = []Entity{{Type: "EMAIL_ADDRESS", Start: i, End: i + 15}}
+			}
+			out.Results = append(out.Results, res)
+		}
+		return out, nil
+	}}
+	Inspect(context.Background(), sc, newTenant(t, base), req, "r", SessionHealthy)
+	if n := len(sc.last.Segments); n != maxSegments {
+		t.Fatalf("sent %d segments, want exactly %d", n, maxSegments)
+	}
+	if first := sc.last.Segments[0].Text; first != "turn 6" {
+		t.Fatalf("oldest kept segment is %q: the cap must drop the oldest turns", first)
+	}
+	if got := req.Messages[last].Text(); got != "mail [[EMAIL_ADDRESS_1]]" {
+		t.Fatalf("redaction landed on the wrong message: last=%q", got)
+	}
+	if got := req.Messages[0].Text(); got != "turn 0" {
+		t.Fatalf("an unscanned old message was modified: %q", got)
+	}
+	// Exactly at the cap nothing is dropped.
+	exact := parse(t, `{"model":"m","messages":[`+strings.Join(msgs[:maxSegments], ",")+`]}`)
+	Inspect(context.Background(), sc, newTenant(t, base), exact, "r", SessionHealthy)
+	if sc.last.Segments[0].Text != "turn 0" || len(sc.last.Segments) != maxSegments {
+		t.Fatalf("a conversation exactly at the cap was truncated")
+	}
+}
+
+func TestVaultSpanBoundaries(t *testing.T) {
+	v := NewVault()
+	// Adjacent spans, and a span that ends exactly at the end of the text.
+	got := v.Redact("abcdef", []Entity{{Type: "A", Start: 0, End: 3}, {Type: "B", Start: 3, End: 6}})
+	if got != "[[A_1]][[B_1]]" {
+		t.Fatalf("adjacent spans / end-of-text span: %q", got)
+	}
+	// Empty and inverted spans are ignored.
+	if got := NewVault().Redact("abcdef", []Entity{{Type: "A", Start: 2, End: 2}, {Type: "A", Start: 4, End: 3}}); got != "abcdef" {
+		t.Fatalf("degenerate spans changed the text: %q", got)
+	}
+	// One past the end is out of range.
+	if got := NewVault().Redact("abc", []Entity{{Type: "A", Start: 1, End: 4}}); got != "abc" {
+		t.Fatalf("out-of-range span applied: %q", got)
+	}
+	// Rehydration with an empty vault, and text without placeholders, is the identity.
+	if NewVault().Rehydrate("[[A_1]] x") != "[[A_1]] x" || v.Rehydrate("no placeholders") != "no placeholders" {
+		t.Fatal("rehydrate identity cases")
+	}
+	if v.Rehydrate("x [[B_1]] y") != "x def y" {
+		t.Fatalf("rehydrate: %q", v.Rehydrate("x [[B_1]] y"))
+	}
+}
+
+func TestStreamFilterCountsAndModes(t *testing.T) {
+	// Secrets masked in different writes add up.
+	f := NewStreamFilter(nil, true, "")
+	f.Write("first AKIAIOSFODNN7EXAMPLE then ")
+	f.Write("second AKIAIOSFODNN7EXAMPLF and ")
+	f.Write("ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ ")
+	f.Flush()
+	if f.Masked != 3 {
+		t.Fatalf("Masked = %d, want 3", f.Masked)
+	}
+	// Each guard alone still switches the hold-back on.
+	vault := NewVault()
+	vault.Redact("a@b.io", []Entity{{Type: "EMAIL_ADDRESS", Start: 0, End: 6}})
+	for name, sf := range map[string]*StreamFilter{
+		"vault only":   NewStreamFilter(vault, false, ""),
+		"secrets only": NewStreamFilter(nil, true, ""),
+		"canary only":  NewStreamFilter(nil, false, "llmsec-canary-0123456789abcdef"),
+	} {
+		if c, _ := sf.Write("partial"); c != "" {
+			t.Errorf("%s: an unfinished word was released (%q); a token split across chunks would be missed", name, c)
+		}
+	}
+	// The hold is released at exactly maxHold bytes, not one byte later.
+	sf := NewStreamFilter(nil, true, "")
+	if c, _ := sf.Write(strings.Repeat("x", maxHold-1)); c != "" {
+		t.Fatalf("released %d bytes below the cap", len(c))
+	}
+	if c, _ := sf.Write("x"); len(c) != maxHold {
+		t.Fatalf("at the cap: released %d bytes, want %d", len(c), maxHold)
+	}
+	// Whitespace as the very first byte is a boundary too.
+	sf = NewStreamFilter(nil, true, "")
+	if c, _ := sf.Write(" tail"); c != " " {
+		t.Fatalf("leading whitespace: %q", c)
 	}
 }

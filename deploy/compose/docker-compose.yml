@@ -22,6 +22,8 @@ x-python-env: &python-env
   CLICKHOUSE_PORT: "8123"
   CLICKHOUSE_DATABASE: llmsec
   QDRANT_URL: http://qdrant:6333
+  # Redelivery time for a task whose worker was killed mid-run (chaos tests lower it).
+  LLMSEC_VISIBILITY_TIMEOUT_S: ${LLMSEC_VISIBILITY_TIMEOUT_S:-600}
 
 services:
   # --- application tier ----------------------------------------------------

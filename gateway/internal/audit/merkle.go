@@ -211,9 +211,6 @@ func (t *TreeBuilder) Append(leaf Hash) {
 	}
 }
 
-// Size is the number of leaves appended.
-func (t *TreeBuilder) Size() int { return t.size }
-
 // Root is the Merkle root of the leaves appended so far.
 func (t *TreeBuilder) Root() Hash {
 	if t.size == 0 {

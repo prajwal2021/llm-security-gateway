@@ -1,0 +1,27 @@
+{
+  "request_id": "0193c3a2-7b1e-7c3a-9d2f-1a2b3c4d5e6f",
+  "tenant_id": "acme",
+  "direction": "input",
+  "checks": [
+    "injection",
+    "jailbreak",
+    "pii"
+  ],
+  "segments": [
+    {
+      "id": "m1.0",
+      "role": "user",
+      "text": "naïve 😀 mail bob@example.com now"
+    },
+    {
+      "id": "m2.0",
+      "role": "tool",
+      "text": "tool output"
+    }
+  ],
+  "pii": {
+    "entities": null,
+    "language": "en",
+    "min_score": 0.5
+  }
+}

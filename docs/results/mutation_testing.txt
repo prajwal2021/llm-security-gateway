@@ -1,0 +1,47 @@
+Mutation testing (gremlins): each mutant is a small deliberate bug; 'killed' means a test failed because of it.
+Run: cd gateway/internal/<pkg> && gremlins unleash --timeout-coefficient 6 .
+
+package    result
+breaker    Test efficacy: 96.97% (64/66) | Killed: 64, Lived: 2, Not covered: 0 | Timed out: 0, Run timed out: 0, Not viable: 0, Skipped: 0, Errored: 0
+auth       Test efficacy: 100.00% (16/16) | Killed: 16, Lived: 0, Not covered: 0 | Timed out: 0, Run timed out: 0, Not viable: 0, Skipped: 0, Errored: 0
+guard      Test efficacy: 89.29% (100/112) | Killed: 100, Lived: 12, Not covered: 2 | Timed out: 0, Run timed out: 0, Not viable: 0, Skipped: 0, Errored: 0
+oai        Test efficacy: 100.00% (28/28) | Killed: 28, Lived: 0, Not covered: 0 | Timed out: 0, Run timed out: 0, Not viable: 0, Skipped: 0, Errored: 0
+ratelimit  Test efficacy: 100.00% (3/3) | Killed: 3, Lived: 0, Not covered: 0 | Timed out: 10, Run timed out: 0, Not viable: 0, Skipped: 0, Errored: 0
+tenant     Test efficacy: 93.75% (30/32) | Killed: 30, Lived: 2, Not covered: 4 | Timed out: 0, Run timed out: 0, Not viable: 0, Skipped: 0, Errored: 0
+audit      Test efficacy: 86.57% (116/134) | Killed: 116, Lived: 18, Not covered: 40 | Timed out: 0, Run timed out: 10, Not viable: 0, Skipped: 0, Errored: 0
+
+Surviving mutants:
+  breaker/breaker.go:199:17 CONDITIONALS_BOUNDARY
+  breaker/breaker.go:226:14 INCREMENT_DECREMENT
+  tenant/tenant.go:125:20 CONDITIONALS_BOUNDARY
+  tenant/tenant.go:174:22 CONDITIONALS_BOUNDARY
+  guard/detector.go:90:48 ARITHMETIC_BASE
+  guard/detector.go:93:27 ARITHMETIC_BASE
+  guard/detector.go:90:77 ARITHMETIC_BASE
+  guard/policy.go:199:46 CONDITIONALS_BOUNDARY
+  guard/policy.go:202:46 CONDITIONALS_BOUNDARY
+  guard/policy.go:223:73 CONDITIONALS_BOUNDARY
+  guard/policy.go:239:19 INVERT_LOGICAL
+  guard/policy.go:308:15 CONDITIONALS_BOUNDARY
+  guard/vault.go:77:66 CONDITIONALS_BOUNDARY
+  guard/vault.go:126:40 ARITHMETIC_BASE
+  guard/vault.go:122:26 CONDITIONALS_BOUNDARY
+  guard/vault.go:138:25 INVERT_LOGICAL
+  audit/merkle.go:96:24 CONDITIONALS_BOUNDARY
+  audit/merkle.go:125:17 CONDITIONALS_BOUNDARY
+  audit/merkle.go:151:17 INVERT_LOGICAL
+  audit/merkle.go:204:8 INCREMENT_DECREMENT
+  audit/postgres.go:352:16 INVERT_LOGICAL
+  audit/writer.go:111:18 CONDITIONALS_BOUNDARY
+  audit/writer.go:111:18 CONDITIONALS_NEGATION
+  audit/writer.go:128:18 CONDITIONALS_NEGATION
+  audit/writer.go:166:10 CONDITIONALS_NEGATION
+  audit/writer.go:194:16 ARITHMETIC_BASE
+  audit/writer.go:197:61 ARITHMETIC_BASE
+  audit/writer.go:206:32 CONDITIONALS_BOUNDARY
+  audit/writer.go:215:14 INVERT_ASSIGNMENTS
+  audit/writer.go:206:32 CONDITIONALS_NEGATION
+  audit/writer.go:215:14 REMOVE_SELF_ASSIGNMENTS
+  audit/writer.go:215:28 CONDITIONALS_BOUNDARY
+  audit/writer.go:215:28 CONDITIONALS_NEGATION
+  audit/writer.go:224:27 ARITHMETIC_BASE

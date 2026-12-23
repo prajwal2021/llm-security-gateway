@@ -287,13 +287,3 @@ func (s *Store) Lookup(apiKey string) (*Tenant, bool) {
 
 // Len returns the number of loaded tenants.
 func (s *Store) Len() int { return len(s.snap.Load().byID) }
-
-// IDs returns all tenant ids.
-func (s *Store) IDs() []string {
-	snap := s.snap.Load()
-	out := make([]string, 0, len(snap.byID))
-	for id := range snap.byID {
-		out = append(out, id)
-	}
-	return out
-}

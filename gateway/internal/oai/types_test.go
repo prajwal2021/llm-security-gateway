@@ -94,3 +94,27 @@ func TestParseRejectsInvalid(t *testing.T) {
 		}
 	}
 }
+
+// --- tests added from mutation testing -----------------------------------
+
+func TestLastUserTextAndRoleEdges(t *testing.T) {
+	// The only user message is the first one.
+	r, err := ParseChatRequest([]byte(`{"model":"m","messages":[{"role":"user","content":"first"},{"role":"assistant","content":"a"}]}`))
+	if err != nil || r.LastUserText() != "first" {
+		t.Fatalf("user message at index 0: %q %v", r.LastUserText(), err)
+	}
+	// No user message at all.
+	r, _ = ParseChatRequest([]byte(`{"model":"m","messages":[{"role":"system","content":"s"}]}`))
+	if r.LastUserText() != "" {
+		t.Fatalf("no user message: %q", r.LastUserText())
+	}
+	for name, body := range map[string]string{
+		"empty role":      `{"model":"m","messages":[{"role":"","content":"x"}]}`,
+		"role not string": `{"model":"m","messages":[{"role":7,"content":"x"}]}`,
+		"empty model":     `{"model":"","messages":[{"role":"user","content":"x"}]}`,
+	} {
+		if _, err := ParseChatRequest([]byte(body)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

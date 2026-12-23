@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "event_id": "0193c3a2-7b1e-7c3a-9d2f-1a2b3c4d5e6f",
+  "request_id": "0193c3a2-7b1e-7c3a-9d2f-1a2b3c4d5e6f",
+  "tenant_id": "acme",
+  "session_id": "sess-42",
+  "timestamp": "2026-12-22T18:04:05.123456789Z",
+  "model": "gpt-4o-mini",
+  "provider": "mock-secondary",
+  "stream": true,
+  "decision": "redact",
+  "block_reason": "",
+  "status_code": 200,
+  "detections": {
+    "injection_score": 0.0123,
+    "jailbreak_score": 0.4567,
+    "pii_entities": {
+      "EMAIL_ADDRESS": 1,
+      "PERSON": 2
+    },
+    "heuristics": [
+      "role_override"
+    ],
+    "secrets_masked": 1,
+    "session_state": "degraded",
+    "detector_error": false,
+    "prompt_leak": true
+  },
+  "prompt": "mail [[EMAIL_ADDRESS_1]] about \u003cb\u003elaunch\u003c/b\u003e \u0026 café ☕",
+  "context": [
+    "You are terse.",
+    "tool output"
+  ],
+  "response": "Sent to [[EMAIL_ADDRESS_1]]. [[REDACTED:aws_access_key_id]]",
+  "usage": {
+    "prompt_tokens": 12,
+    "completion_tokens": 40
+  },
+  "latency_ms": {
+    "total": 512.34,
+    "guard": 14.2,
+    "upstream_ttfb": 180.05,
+    "upstream_total": 490.1
+  },
+  "attempts": [
+    {
+      "provider": "mock-primary",
+      "outcome": "breaker_open"
+    },
+    {
+      "provider": "mock-secondary",
+      "outcome": "ok",
+      "status": 200
+    }
+  ],
+  "shadow": {
+    "decision": "block",
+    "reason": "jailbreak",
+    "policy_version": "9f2c1a7b3d4e"
+  }
+}
