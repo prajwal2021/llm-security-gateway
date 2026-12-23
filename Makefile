@@ -3,7 +3,7 @@ COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 DB_URL  := postgres://llmsec:llmsec@postgres:5432/llmsec?sslmode=disable
 
 .DEFAULT_GOAL := help
-.PHONY: help test test-go test-detector test-workers lint up up-stub down logs ps demo \
+.PHONY: help test test-go test-detector test-workers lint up up-stub down logs ps demo verify k8s-local k8s-local-down \
         bench eval drift-sim audit-verify audit-checkpoint audit-prove fuzz dashboard k8s-render
 
 help: ## Show this help
@@ -25,6 +25,7 @@ lint: ## gofmt check
 	@cd gateway && test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
 
 # --- local stack -------------------------------------------------------------
+# If 5432 or 6379 are taken on your machine: POSTGRES_HOST_PORT=55432 REDIS_HOST_PORT=56379 make up
 up: ## Build and start the full stack with real models (~8 GB RAM)
 	$(COMPOSE) up -d --build
 	@echo "gateway :8080  grafana :3000  jaeger :16686  prometheus :9090"
@@ -43,6 +44,15 @@ ps: ## Show service status
 
 demo: ## Scripted walkthrough of every feature against the running stack
 	scripts/demo.sh
+
+verify: ## Drive traffic and check every component saw it (metrics, traces, ClickHouse, Qdrant, Grafana)
+	python3 scripts/verify_stack.py
+
+k8s-local: ## Apply the manifests to a throwaway kind cluster and smoke-test them
+	scripts/k8s-local.sh
+
+k8s-local-down: ## Delete the kind cluster
+	scripts/k8s-local.sh down
 
 # --- measurements ------------------------------------------------------------
 bench: ## Gateway overhead: direct vs through the gateway (native, no Docker)

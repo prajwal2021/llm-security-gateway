@@ -1,0 +1,47 @@
+== Apply (server-side validation against the real API server)
+
+== Rollout
+deployment "postgres" successfully rolled out
+deployment "redis" successfully rolled out
+deployment "mock-primary" successfully rolled out
+deployment "mock-secondary" successfully rolled out
+deployment "detector" successfully rolled out
+deployment "gateway" successfully rolled out
+NAME                              READY   STATUS    RESTARTS   AGE   IP            NODE                   NOMINATED NODE   READINESS GATES
+detector-fc9869545-xf4pc          1/1     Running   0          38s   10.244.0.13   llmsec-control-plane   <none>           <none>
+gateway-6554b5cf94-lnkrj          1/1     Running   0          14s   10.244.0.22   llmsec-control-plane   <none>           <none>
+gateway-6554b5cf94-np9lf          1/1     Running   0          17s   10.244.0.21   llmsec-control-plane   <none>           <none>
+mock-primary-7c4c6d5b9b-d6ntj     1/1     Running   0          38s   10.244.0.17   llmsec-control-plane   <none>           <none>
+mock-secondary-6c7ff94bd7-tsjpp   1/1     Running   0          38s   10.244.0.19   llmsec-control-plane   <none>           <none>
+postgres-56d6bb49c-dxwqz          1/1     Running   0          38s   10.244.0.16   llmsec-control-plane   <none>           <none>
+redis-79df5c75c8-n6r6k            1/1     Running   0          38s   10.244.0.18   llmsec-control-plane   <none>           <none>
+NAME                                           REFERENCE             TARGETS              MINPODS   MAXPODS   REPLICAS   AGE
+horizontalpodautoscaler.autoscaling/detector   Deployment/detector   cpu: <unknown>/65%   1         20        1          8m8s
+horizontalpodautoscaler.autoscaling/gateway    Deployment/gateway    cpu: <unknown>/60%   2         30        2          8m8s
+
+NAME                                  MIN AVAILABLE   MAX UNAVAILABLE   ALLOWED DISRUPTIONS   AGE
+poddisruptionbudget.policy/detector   1               N/A               0                     8m8s
+poddisruptionbudget.policy/gateway    N/A             1                 1                     8m8s
+
+NAME                                                   POD-SELECTOR                                         AGE
+networkpolicy.networking.k8s.io/default-deny-ingress   <none>                                               8m8s
+networkpolicy.networking.k8s.io/detector-ingress       app.kubernetes.io/name=detector                      8m8s
+networkpolicy.networking.k8s.io/gateway-ingress        app.kubernetes.io/name=gateway                       8m8s
+networkpolicy.networking.k8s.io/local-deps-from-apps   llmsec/tier=local-deps                               8m8s
+networkpolicy.networking.k8s.io/workers-metrics        app.kubernetes.io/part-of=llmsec,llmsec/tier=async   8m8s
+
+== Request through the gateway
+benign prompt:     HTTP 200   (want 200)
+injection attempt: HTTP 400   (want 400)
+
+== NetworkPolicy: the detector accepts the gateway and refuses everyone else
+   stranger -> detector: BLOCKED
+   gateway  -> detector: ALLOWED
+
+== Rolling restart under traffic (maxUnavailable: 0, readiness gates, graceful drain)
+   19 requests during the restart, 0 failed after one reconnect
+
+== PodDisruptionBudget
+   gateway: allowed disruptions = 1, healthy = 2/2
+
+Cluster 'llmsec' is still running. Delete it with: scripts/k8s-local.sh down

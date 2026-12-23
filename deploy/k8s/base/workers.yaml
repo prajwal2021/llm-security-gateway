@@ -22,6 +22,12 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9200"
     spec:
+      # Kubernetes injects <SERVICE>_PORT=tcp://ip:port variables for every
+      # Service in the namespace (a Docker-links leftover). A Service named
+      # "detector" therefore sets DETECTOR_PORT, which is also this app's own
+      # setting, and the process dies parsing "tcp://..." as an integer. DNS is
+      # how services are found here; the injection is switched off.
+      enableServiceLinks: false
       serviceAccountName: workers
       # Long enough to finish the in-flight batch and commit its offsets, so a
       # rolling deploy does not cause a redelivery storm.
@@ -69,6 +75,7 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "9201"
     spec:
+      enableServiceLinks: false
       serviceAccountName: workers
       # Celery warm shutdown: stop consuming, finish running tasks. Tasks are
       # acks_late, so anything cut off here is redelivered, not lost.

@@ -36,7 +36,13 @@ def configure_tracing(service_name: str, otlp_endpoint: str) -> None:
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
     provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
-    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=otlp_endpoint)))
+    # The collector is a cluster-local plaintext endpoint. Without an explicit
+    # scheme the gRPC exporter assumes TLS and every export fails with
+    # UNAVAILABLE, so anything that is not https:// is sent insecure. This is
+    # the same rule the gateway and the detector apply, which lets all four
+    # services share one OTEL_EXPORTER_OTLP_ENDPOINT value.
+    exporter = OTLPSpanExporter(endpoint=otlp_endpoint, insecure=not otlp_endpoint.startswith("https"))
+    provider.add_span_processor(BatchSpanProcessor(exporter))
     trace.set_tracer_provider(provider)
 
 

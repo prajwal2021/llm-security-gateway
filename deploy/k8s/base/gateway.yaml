@@ -26,6 +26,12 @@ spec:
         prometheus.io/port: "9100"
         prometheus.io/path: /metrics
     spec:
+      # Kubernetes injects <SERVICE>_PORT=tcp://ip:port variables for every
+      # Service in the namespace (a Docker-links leftover). A Service named
+      # "detector" therefore sets DETECTOR_PORT, which is also this app's own
+      # setting, and the process dies parsing "tcp://..." as an integer. DNS is
+      # how services are found here; the injection is switched off.
+      enableServiceLinks: false
       serviceAccountName: gateway
       # Must exceed preStop pause (3s) + SHUTDOWN_GRACE (25s), or Kubernetes
       # SIGKILLs the pod while it is still draining streams.

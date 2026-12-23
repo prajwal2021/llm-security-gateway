@@ -55,6 +55,9 @@ type Server struct {
 	ready    atomic.Bool
 	streams  sync.WaitGroup // open SSE responses, for graceful shutdown
 	inflight sync.Map       // tenant id -> *atomic.Int64 (bulkhead occupancy)
+
+	depStatus  atomic.Value // map[string]string, written by checkDependencies
+	stopChecks context.CancelFunc
 }
 
 // acquire takes one of the tenant's concurrency slots. It reports false when
@@ -141,9 +144,19 @@ func New(d Deps) *Server {
 func (s *Server) App() *fiber.App { return s.app }
 
 // readyz reports whether this replica should receive traffic. Only
-// dependencies without which *no* request can be served make it unready.
-// Redis, Kafka and Postgres-for-audit are degradable and reported as such.
-func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
+// conditions without which *no* request can be served make it unready.
+// Redis, Kafka, the detector and Postgres-for-audit are degradable: their
+// state is reported in the body and never changes the status code.
+//
+// The handler does no I/O. Dependency state comes from a background checker
+// (see checkDependencies), so the answer is immediate whatever the
+// dependencies are doing. An earlier version probed them inline and
+// sequentially under one deadline: with the detector unreachable the first
+// probe used the whole budget, the handler took two seconds, Kubernetes'
+// one-second probe timed out, and a healthy gateway was restarted in a loop
+// because an optional dependency was down. A readiness endpoint that can be
+// slowed by a dependency turns that dependency's outage into its own.
+func (s *Server) readyz(w http.ResponseWriter, _ *http.Request) {
 	if !s.ready.Load() {
 		http.Error(w, "shutting down or not started", http.StatusServiceUnavailable)
 		return
@@ -152,23 +165,60 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no tenants loaded", http.StatusServiceUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	names := make([]string, 0, len(s.ReadyChecks))
-	for name := range s.ReadyChecks {
-		names = append(names, name)
-	}
-	sort.Strings(names)
 	w.Header().Set("Content-Type", "text/plain")
 	body := "ready\n"
-	for _, name := range names {
-		if err := s.ReadyChecks[name](ctx); err != nil {
-			body += name + ": degraded (" + err.Error() + ")\n"
-		} else {
-			body += name + ": ok\n"
+	if st, ok := s.depStatus.Load().(map[string]string); ok {
+		names := make([]string, 0, len(st))
+		for name := range st {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			body += name + ": " + st[name] + "\n"
 		}
 	}
 	_, _ = w.Write([]byte(body))
+}
+
+// checkDependencies probes every degradable dependency concurrently, each
+// under its own short deadline, and publishes the results for readyz.
+func (s *Server) checkDependencies(ctx context.Context) {
+	var (
+		mu  sync.Mutex
+		wg  sync.WaitGroup
+		out = make(map[string]string, len(s.ReadyChecks))
+	)
+	for name, probe := range s.ReadyChecks {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cctx, cancel := context.WithTimeout(ctx, time.Second)
+			defer cancel()
+			status := "ok"
+			if err := probe(cctx); err != nil {
+				status = "degraded (" + err.Error() + ")"
+			}
+			mu.Lock()
+			out[name] = status
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	s.depStatus.Store(out)
+}
+
+// watchDependencies refreshes dependency status until ctx is cancelled.
+func (s *Server) watchDependencies(ctx context.Context, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		s.checkDependencies(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 // Start begins serving. It returns when a listener fails.
@@ -180,6 +230,9 @@ func (s *Server) Start() error {
 		}
 	}()
 	go func() { errc <- s.app.Listen(s.Cfg.ListenAddr) }()
+	ctx, cancel := context.WithCancel(context.Background())
+	s.stopChecks = cancel
+	go s.watchDependencies(ctx, 5*time.Second)
 	s.ready.Store(true)
 	return <-errc
 }
@@ -196,6 +249,9 @@ func (s *Server) Start() error {
 //     produced by the last requests are not left in memory.
 func (s *Server) Shutdown(ctx context.Context, preStop time.Duration) {
 	s.ready.Store(false)
+	if s.stopChecks != nil {
+		s.stopChecks()
+	}
 	select {
 	case <-time.After(preStop):
 	case <-ctx.Done():

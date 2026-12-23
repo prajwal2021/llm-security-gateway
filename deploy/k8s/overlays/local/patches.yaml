@@ -1,0 +1,52 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmsec-env
+data:
+  KAFKA_BROKERS: ""                 # no Kafka in this overlay: events are discarded
+  OTEL_EXPORTER_OTLP_ENDPOINT: ""   # no collector: tracing is a no-op
+  DETECTOR_URL: "http://detector:8000"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-config
+data:
+  gateway.json: |
+    {"providers": [
+      {"name": "mock-primary", "kind": "openai", "base_url": "http://mock-primary:8081/v1"},
+      {"name": "mock-secondary", "kind": "openai", "base_url": "http://mock-secondary:8082/v1"}
+    ]}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+spec:
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: gateway
+          env:
+            - {name: MIGRATE_ON_START, value: "1"}
+            - {name: SEED_DEMO_TENANTS, value: "1"}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: detector
+spec:
+  replicas: 1
+  template:
+    spec:
+      containers:
+        - name: detector
+          env:
+            - {name: DETECTOR_STUB, value: "1"}
+            - {name: HF_HUB_OFFLINE, value: "0"}
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {memory: 2Gi}

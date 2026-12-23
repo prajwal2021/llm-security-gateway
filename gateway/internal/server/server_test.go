@@ -789,3 +789,38 @@ func TestBulkheadCapsConcurrencyPerTenant(t *testing.T) {
 		t.Fatalf("slot not released: %d", r.status)
 	}
 }
+
+// A dependency that hangs must not slow the readiness endpoint or turn it
+// unready: that would let an optional dependency's outage restart the gateway.
+func TestReadinessIsNotHostageToDependencies(t *testing.T) {
+	h := newHarness(t)
+	h.srv.ready.Store(true)
+	h.srv.ReadyChecks = map[string]func(context.Context) error{
+		"hangs":   func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+		"healthy": func(context.Context) error { return nil },
+	}
+
+	// Before any background check has completed, readyz still answers at once.
+	probe := func() (int, string, time.Duration) {
+		rec := httptest.NewRecorder()
+		start := time.Now()
+		h.srv.readyz(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+		return rec.Code, rec.Body.String(), time.Since(start)
+	}
+	if code, _, took := probe(); code != 200 || took > 100*time.Millisecond {
+		t.Fatalf("cold readyz: code=%d took=%s", code, took)
+	}
+
+	start := time.Now()
+	h.srv.checkDependencies(context.Background())
+	if d := time.Since(start); d > 1500*time.Millisecond {
+		t.Fatalf("checks are not bounded or not concurrent: took %s", d)
+	}
+	code, body, took := probe()
+	if code != 200 || took > 100*time.Millisecond {
+		t.Fatalf("readyz with a hung dependency: code=%d took=%s", code, took)
+	}
+	if !strings.Contains(body, "hangs: degraded") || !strings.Contains(body, "healthy: ok") {
+		t.Fatalf("dependency state not reported: %q", body)
+	}
+}
