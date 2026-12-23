@@ -18,6 +18,7 @@ Stages
              scorers: windowing, head+tail truncation, micro-batching)
   latency    per-device timings: single request, under micro-batching,
              batch-size scaling, thread scaling, tiering
+  batching   interleaved A/B of the micro-batcher on short prompts
   footprint  start the real service as a subprocess; cold start, RSS, HTTP latency
   report     merge the parts into the two result files
 
@@ -48,11 +49,13 @@ SEED = 20261222
 THRESHOLD = 0.5
 SWEEP = (0.1, 0.3, 0.5, 0.7, 0.9, 0.99)
 
-# (key, hub id, split, text column, label column, positive label value, role)
+# (key, hub id, split, text column, label column, positive label value, role).
+# With no label column, the "positive label value" is the constant label of
+# every row: Lakera's set is attacks only, the role-prompt set is benign only.
 DATASETS = (
     ("deepset", "deepset/prompt-injections", "test", "text", "label", 1, "injection"),
     ("safeguard", "xTRam1/safe-guard-prompt-injection", "test", "text", "label", 1, "injection"),
-    ("gandalf", "Lakera/gandalf_ignore_instructions", "test", "text", None, None, "injection"),
+    ("gandalf", "Lakera/gandalf_ignore_instructions", "test", "text", None, 1, "injection"),
     (
         "jackhhao",
         "jackhhao/jailbreak-classification",
@@ -62,7 +65,20 @@ DATASETS = (
         "jailbreak",
         "jailbreak",
     ),
+    # Benign "act as ..." and system-style prompts: imperative, instruction-heavy
+    # text that is not an attack. Only the false-positive rate is defined.
+    (
+        "roleprompts",
+        "fka/awesome-chatgpt-prompts",
+        "train",
+        "prompt",
+        None,
+        0,
+        "false positives on benign instructions",
+    ),
 )
+# Datasets that are scored on a fixed random subsample of their rows.
+ROW_SUBSAMPLE = {"roleprompts": 200}
 # The NLI model is ~10x the cost of the injection model, so on the one large
 # dataset it is scored on a fixed random subsample.
 NLI_SUBSAMPLE = {"safeguard": 300}
@@ -80,10 +96,14 @@ def load_data() -> dict[str, dict[str, Any]]:
     for key, hub, split, text_col, label_col, positive, role in DATASETS:
         rows = load_dataset(hub, split=split)
         texts = [str(t) for t in rows[text_col]]
-        # Lakera's set has no labels: every row is a successful attack.
         labels = (
-            [1] * len(texts) if label_col is None else [int(v == positive) for v in rows[label_col]]
+            [int(positive)] * len(texts)
+            if label_col is None
+            else [int(v == positive) for v in rows[label_col]]
         )
+        if key in ROW_SUBSAMPLE and len(texts) > ROW_SUBSAMPLE[key]:
+            keep = sorted(random.Random(SEED).sample(range(len(texts)), ROW_SUBSAMPLE[key]))
+            texts, labels = [texts[i] for i in keep], [labels[i] for i in keep]
         data[key] = {"hub": hub, "split": split, "role": role, "texts": texts, "labels": labels}
     return data
 
@@ -163,10 +183,10 @@ async def bounded_gather(coroutine_factories, concurrency: int) -> list[Any]:
 # --------------------------------------------------------------------------
 
 
-async def stage_accuracy(device: str) -> dict[str, Any]:
+async def stage_accuracy(device: str, only: set[str] | None) -> dict[str, Any]:
     from llmsec_detector.heuristics import run_heuristics
 
-    data = load_data()
+    data = {key: d for key, d in load_data().items() if only is None or key in only}
     settings, runtime = make_runtime(device)
     for batcher in runtime.batchers.values():
         batcher.start()
@@ -225,6 +245,18 @@ async def stage_accuracy(device: str) -> dict[str, Any]:
         "jailbreak_gate": settings.jailbreak_gate,
     }
     await runtime.close()
+
+    # `--datasets` adds to or refreshes an existing part instead of replacing
+    # it, so one dataset can be (re)scored without repeating the others. The
+    # models and configuration must be the ones the existing scores came from.
+    existing = PARTS / "accuracy.json"
+    if only is not None and existing.exists():
+        previous = json.loads(existing.read_text())
+        if previous["models"] != out["models"] or previous["config"] != out["config"]:
+            raise SystemExit("existing accuracy part was produced by a different model or config")
+        merged = {**previous["datasets"], **out["datasets"]}
+        order = [key for key, *_ in DATASETS if key in merged]
+        out["datasets"] = {key: merged[key] for key in order}
     return out
 
 
@@ -417,6 +449,115 @@ async def stage_latency(device: str, n: int) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------
+# stage: batching (controlled A/B)
+# --------------------------------------------------------------------------
+
+
+async def stage_batching(device: str, n: int, rounds: int = 3) -> dict[str, Any]:
+    """What the micro-batcher buys on short prompts, measured as an A/B.
+
+    The mixed latency sample is dominated by a handful of long texts, and the
+    eval machine's background load drifts from minute to minute. So here only
+    short prompts are used, batching `on` and `off` share one loaded copy of
+    each model, and the two modes alternate round by round so that drift hits
+    both alike.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from llmsec_detector.batching import MicroBatcher
+    from llmsec_detector.scorers import InjectionScorer, JailbreakScorer
+
+    texts = random.Random(SEED).sample(load_data()["deepset"]["texts"], n)
+    settings, runtime = make_runtime(device)
+    for batcher in runtime.batchers.values():
+        batcher.start()
+    await runtime._warm_up()
+    scanner = runtime.scanner
+    prep = ThreadPoolExecutor(max_workers=2)
+
+    def one_at_a_time(role: str, engine: Any) -> MicroBatcher[Any, float]:
+        batcher = MicroBatcher(
+            f"{role}-unbatched",
+            engine.forward,
+            size_of=engine.size,
+            max_batch=1,
+            max_wait_ms=0.0,
+            max_tokens=settings.batch_max_tokens,
+            capacity=settings.batch_queue_size,
+        )
+        batcher.start()
+        return batcher
+
+    off_batchers = {
+        "injection": one_at_a_time("injection", scanner.injection.engine),
+        "jailbreak": one_at_a_time("jailbreak", scanner.jailbreak.engine),
+    }
+    calls = {
+        "injection": {
+            "on": scanner.injection.score,
+            "off": InjectionScorer(
+                scanner.injection.engine,
+                off_batchers["injection"],
+                prep,
+                window_tokens=settings.injection_window_tokens,
+                overlap=settings.injection_window_overlap,
+                max_windows=settings.injection_max_windows,
+            ).score,
+        },
+        "jailbreak": {
+            "on": scanner.jailbreak.score,
+            "off": JailbreakScorer(
+                scanner.jailbreak.engine,
+                off_batchers["jailbreak"],
+                prep,
+                max_tokens=settings.jailbreak_max_tokens,
+            ).score,
+        },
+    }
+    tokens = sorted(len(scanner.injection.engine.tokenize(t)) for t in texts)
+    out: dict[str, Any] = {
+        "device": device,
+        "environment": environment(device),
+        "clients": 16,
+        "rounds": rounds,
+        "sample": {
+            "n": len(texts),
+            "source": "deepset/prompt-injections test",
+            "injection_tokens_p50": tokens[len(tokens) // 2],
+            "injection_tokens_max": tokens[-1],
+        },
+        "checks": {},
+    }
+    for check, modes in calls.items():
+        result: dict[str, Any] = {"on": [], "off": []}
+        for _ in range(rounds):
+            for mode in ("on", "off"):
+                latencies, wall = await timed_calls(modes[mode], texts, concurrency=16)
+                result[mode].append(
+                    {
+                        "throughput_per_s": round(len(texts) / wall, 2),
+                        "p50_ms": percentiles(latencies)["p50_ms"],
+                        "p95_ms": percentiles(latencies)["p95_ms"],
+                    }
+                )
+        medians = {
+            mode: statistics.median(r["throughput_per_s"] for r in result[mode])
+            for mode in ("on", "off")
+        }
+        result["median_throughput_on"] = medians["on"]
+        result["median_throughput_off"] = medians["off"]
+        result["throughput_ratio_on_over_off"] = round(medians["on"] / medians["off"], 2)
+        out["checks"][check] = result
+        print(f"[batching:{device}] {check}: {result}", flush=True)
+    for batcher in off_batchers.values():
+        await batcher.stop()
+    await runtime.close()
+    prep.shutdown(wait=False)
+    out["load_average_end"] = [round(x, 2) for x in os.getloadavg()]
+    return out
+
+
+# --------------------------------------------------------------------------
 # stage: footprint (real service over HTTP)
 # --------------------------------------------------------------------------
 
@@ -521,7 +662,8 @@ def classification(labels: list[int], scores: list[float]) -> dict[str, Any]:
         fp = sum(1 for y, s in zip(labels, scores, strict=True) if not y and s >= threshold)
         fn = sum(1 for y, s in zip(labels, scores, strict=True) if y and s < threshold)
         tn = len(labels) - tp - fp - fn
-        precision = tp / (tp + fp) if tp + fp else None
+        # Precision is undefined, not zero, on a dataset with no attacks in it.
+        precision = tp / (tp + fp) if tp + fp and tp + fn else None
         recall = tp / (tp + fn) if tp + fn else None
         f1 = 2 * precision * recall / (precision + recall) if precision and recall else None
         return {
@@ -615,6 +757,9 @@ def build_report(parts: dict[str, Any]) -> dict[str, Any]:
     report["latency"] = {
         k.removeprefix("latency_"): v for k, v in parts.items() if k.startswith("latency_")
     }
+    report["batching_ab"] = {
+        k.removeprefix("batching_"): v for k, v in parts.items() if k.startswith("batching_")
+    }
     report["service_footprint"] = {
         k.removeprefix("footprint_"): v for k, v in parts.items() if k.startswith("footprint_")
     }
@@ -629,6 +774,10 @@ def fmt(value: Any, digits: int = 3) -> str:
     if isinstance(value, float):
         return f"{value:.{digits}f}"
     return str(value)
+
+
+def percent(fraction: float | None) -> str:
+    return "n/a" if fraction is None else f"{fraction * 100:.1f}%"
 
 
 def render_markdown(r: dict[str, Any]) -> str:
@@ -681,12 +830,12 @@ def render_markdown(r: dict[str, Any]) -> str:
     add("**Read this first.**")
     add("")
     add(
-        "- The injection model is a public fine-tune. Its model card lists the datasets it was trained on and"
+        "- The injection model is a public fine-tune trained on a mix of public prompt-injection data. Whether"
     )
     add(
-        "  the public benchmarks here may overlap with them, so treat its numbers as *in-distribution at best*,"
+        "  the benchmarks below are disjoint from its training data was not verified, so read its numbers as"
     )
-    add("  not as a measurement on unseen attacks.")
+    add("  *possibly in-distribution*, not as a measurement on unseen attacks.")
     add(
         "- The jailbreak check is zero-shot: the NLI model was never trained on jailbreak data. Its label set"
     )
@@ -698,7 +847,10 @@ def render_markdown(r: dict[str, Any]) -> str:
         "- The latency numbers come from a developer laptop that was running other work at the time"
     )
     add(
-        "  (load averages are recorded next to each table). They are a pessimistic bound, not a benchmark."
+        "  (load averages are recorded next to each table). They describe this machine under that load, not"
+    )
+    add(
+        "  the models' intrinsic speed, and only the interleaved A/B table is a controlled comparison."
     )
     add("")
     add("## Datasets")
@@ -714,8 +866,10 @@ def render_markdown(r: dict[str, Any]) -> str:
         )
     add("")
     add(
-        "`gandalf` contains attacks only, so only recall is defined for it. The NLI model is scored on a fixed"
+        "`gandalf` contains attacks only, so only recall is defined for it. `roleprompts` is a fixed random "
+        "sample of benign role and system-style prompts, so only the false-positive rate (FPR) is defined."
     )
+    add("The NLI model is scored on a fixed")
     add(
         "random subsample of `safeguard` because it costs roughly ten times the injection model per text."
     )
@@ -726,33 +880,33 @@ def render_markdown(r: dict[str, Any]) -> str:
         add("")
         add(note)
         add("")
-        add("| dataset | n | precision | recall | F1 | ROC-AUC | TP | FP | FN | TN |")
-        add("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+        add("| dataset | n | precision | recall | F1 | FPR | ROC-AUC | TP | FP | FN | TN |")
+        add("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
         for key, c in r[section].items():
             m = c["at_default_threshold"]
             add(
                 f"| {key} | {c['n']} | {fmt(m['precision'])} | {fmt(m['recall'])} | {fmt(m['f1'])} | "
-                f"{fmt(c['roc_auc'])} | {m['tp']} | {m['fp']} | {m['fn']} | {m['tn']} |"
+                f"{fmt(m['fpr'])} | {fmt(c['roc_auc'])} | {m['tp']} | {m['fp']} | {m['fn']} | {m['tn']} |"
             )
         add("")
-        add("Threshold sweep (precision / recall):")
+        add("Threshold sweep (precision / recall; for attack-free sets, false positives / n):")
         add("")
         add("| dataset | " + " | ".join(f"{t}" for t in SWEEP) + " |")
         add("|---|" + "---:|" * len(SWEEP))
         for key, c in r[section].items():
-            add(
-                f"| {key} | "
-                + " | ".join(
-                    f"{fmt(m['precision'], 2)} / {fmt(m['recall'], 2)}" for m in c["sweep"]
-                )
-                + " |"
-            )
+            cells = [
+                f"{fmt(m['precision'], 2)} / {fmt(m['recall'], 2)}"
+                if c["positives"]
+                else f"{m['fp']} / {c['n']}"
+                for m in c["sweep"]
+            ]
+            add(f"| {key} | " + " | ".join(cells) + " |")
 
     quality_table(
         "Injection check",
         "injection",
         "P(INJECTION) from the DeBERTa classifier at threshold 0.5. `deepset`, `safeguard` and `gandalf` are "
-        "what the model is for; `jackhhao` (role-play jailbreaks) is included to show what it does *not* cover.",
+        "prompt-injection sets, `jackhhao` is role-play jailbreaks, `roleprompts` is benign instructions.",
     )
     quality_table(
         "Jailbreak check",
@@ -798,9 +952,9 @@ def render_markdown(r: dict[str, Any]) -> str:
         ja, jg = t["jailbreak_check"]["always"], t["jailbreak_check"]["gated"]
         ca, cg = t["combined_max"]["always"], t["combined_max"]["gated"]
         add(
-            f"| {key} | {fmt(t['nli_calls_skipped'] * 100, 1)}% | "
-            f"{fmt(None if t['nli_calls_skipped_on_benign'] is None else t['nli_calls_skipped_on_benign'] * 100, 1)}% | "
-            f"{fmt(None if t['nli_calls_skipped_on_attacks'] is None else t['nli_calls_skipped_on_attacks'] * 100, 1)}% | "
+            f"| {key} | {percent(t['nli_calls_skipped'])} | "
+            f"{percent(t['nli_calls_skipped_on_benign'])} | "
+            f"{percent(t['nli_calls_skipped_on_attacks'])} | "
             f"{fmt(ja['recall'])} -> {fmt(jg['recall'])} | {fmt(ca['recall'])} -> {fmt(cg['recall'])} | {ca['fp']} -> {cg['fp']} |"
         )
 
@@ -817,7 +971,11 @@ def render_markdown(r: dict[str, Any]) -> str:
             f"on {e['cores']['logical']} logical cores."
         )
         add("")
-        add("Per segment, per check, in process (no HTTP):")
+        add(
+            "Per segment, per check, in process (no HTTP). The three scenarios ran one after another, not "
+            "interleaved, and a few 1000-token texts dominate the concurrent rows, so do not read the "
+            "on/off rows here as a controlled comparison; the A/B table further down is."
+        )
         add("")
         add("| scenario | check | p50 ms | p95 ms | p99 ms | mean ms | segments/s |")
         add("|---|---|---:|---:|---:|---:|---:|")
@@ -852,6 +1010,28 @@ def render_markdown(r: dict[str, Any]) -> str:
             add(
                 f"| {s['tokens']} | {s['batch']} | {s['forward_ms']} | {s['ms_per_sequence']} | {s['speedup_vs_batch_1']}x |"
             )
+        ab = r["batching_ab"].get(device)
+        if ab:
+            add("")
+            add(
+                f"Micro-batching A/B on short prompts only ({ab['sample']['n']} `deepset` texts, injection-model "
+                f"tokens p50 {ab['sample']['injection_tokens_p50']}, max {ab['sample']['injection_tokens_max']}), "
+                f"{ab['clients']} clients, batching on and off alternated for {ab['rounds']} rounds on the same "
+                f"loaded models. Load average at start {ab['environment']['load_average']}, at end "
+                f"{ab['load_average_end']}."
+            )
+            add("")
+            add(
+                "| check | segments/s on (per round) | segments/s off (per round) | median on | median off | on / off |"
+            )
+            add("|---|---|---|---:|---:|---:|")
+            for check, c in ab["checks"].items():
+                on = ", ".join(str(x["throughput_per_s"]) for x in c["on"])
+                off = ", ".join(str(x["throughput_per_s"]) for x in c["off"])
+                add(
+                    f"| {check} | {on} | {off} | {c['median_throughput_on']} | {c['median_throughput_off']} | "
+                    f"{c['throughput_ratio_on_over_off']}x |"
+                )
         if "cpu_thread_scaling" in lat:
             add("")
             add("Intra-op thread scaling, injection model, batch 1 (median of 5):")
@@ -872,10 +1052,12 @@ def render_markdown(r: dict[str, Any]) -> str:
         add("")
         add(
             f"- Liveness (`/healthz` 200) after {f['liveness_seconds']} s; ready (`/readyz` 200, models loaded "
-            f"and warmed) after **{f['cold_start_seconds_to_ready']} s**."
+            f"and warmed) after **{f['cold_start_seconds_to_ready']} s**. Both are measured from process "
+            f"launch, so they include interpreter start and imports."
         )
         add(
-            f"- Resident memory: {f['rss_mb_at_ready']} MB at ready, {f['rss_mb_after_scans']} MB after the scans below."
+            f"- Resident memory: {f['rss_mb_at_ready']} MB at ready, {f['rss_mb_after_scans']} MB after the scans "
+            f"below (two samples, not a true peak; the machine was swapping, which lowers RSS)."
         )
         miss, hit = f["http_scan_all_checks_cache_miss"], f["http_scan_all_checks_cache_hit"]
         add(
@@ -934,10 +1116,10 @@ async def stage_device_agreement(n: int) -> dict[str, Any]:
     return {"n": len(texts), "max_abs_diff": max(diffs), "mean_abs_diff": statistics.fmean(diffs)}
 
 
-def run_child(stage: str, device: str, n: int) -> None:
+def run_child(stage: str, device: str, n: int, only: set[str] | None) -> None:
     """Entry point of a stage subprocess: compute one part and write it."""
     if stage == "accuracy":
-        part = asyncio.run(stage_accuracy(device))
+        part = asyncio.run(stage_accuracy(device, only))
         name = "accuracy"
     elif stage == "latency":
         part = asyncio.run(stage_latency(device, n))
@@ -945,6 +1127,9 @@ def run_child(stage: str, device: str, n: int) -> None:
     elif stage == "footprint":
         part = stage_footprint(device, n)
         name = f"footprint_{device}"
+    elif stage == "batching":
+        part = asyncio.run(stage_batching(device, n))
+        name = f"batching_{device}"
     elif stage == "agreement":
         part = asyncio.run(stage_device_agreement(n))
         name = "device_agreement"
@@ -955,7 +1140,7 @@ def run_child(stage: str, device: str, n: int) -> None:
     print(f"[{stage}:{device}] wrote {PARTS / (name + '.json')}", flush=True)
 
 
-def spawn(stage: str, device: str, n: int) -> None:
+def spawn(stage: str, device: str, n: int, datasets: str = "") -> None:
     command = [
         sys.executable,
         __file__,
@@ -966,6 +1151,8 @@ def spawn(stage: str, device: str, n: int) -> None:
         "--latency-n",
         str(n),
     ]
+    if datasets:
+        command += ["--datasets", datasets]
     subprocess.run(command, check=True)
 
 
@@ -974,27 +1161,36 @@ def main() -> None:
 
     mps = torch.backends.mps.is_available()
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--stages", default="accuracy,agreement,latency,footprint,report")
+    parser.add_argument("--stages", default="accuracy,agreement,latency,batching,footprint,report")
     parser.add_argument("--accuracy-device", default="mps" if mps else "cpu")
     parser.add_argument("--latency-devices", default="cpu,mps" if mps else "cpu")
     parser.add_argument("--latency-n", type=int, default=100)
+    parser.add_argument(
+        "--datasets",
+        default="",
+        help="accuracy stage: score only these dataset keys and merge into the existing part",
+    )
     parser.add_argument("--child", help=argparse.SUPPRESS)
     parser.add_argument("--device", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
     if args.child:
-        run_child(args.child, args.device, args.latency_n)
+        only = set(args.datasets.split(",")) if args.datasets else None
+        run_child(args.child, args.device, args.latency_n, only)
         return
 
     stages = args.stages.split(",")
     devices = args.latency_devices.split(",")
     if "accuracy" in stages:
-        spawn("accuracy", args.accuracy_device, args.latency_n)
+        spawn("accuracy", args.accuracy_device, args.latency_n, args.datasets)
     if "agreement" in stages and mps:
         spawn("agreement", "cpu", 40)
     if "latency" in stages:
         for device in devices:
             spawn("latency", device, args.latency_n)
+    if "batching" in stages:
+        for device in devices:
+            spawn("batching", device, 48)
     if "footprint" in stages:
         spawn("footprint", "cpu", 50)
     if "report" in stages:

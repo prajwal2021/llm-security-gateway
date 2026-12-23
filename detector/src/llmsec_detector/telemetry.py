@@ -22,7 +22,13 @@ from opentelemetry.sdk.trace import TracerProvider
 SERVICE_NAME = "llmsec-detector"
 
 # Attributes of a LogRecord that are plumbing, not payload.
-_RESERVED = frozenset(vars(logging.makeLogRecord({}))) | {"message", "asctime", "taskName"}
+# `color_message` is uvicorn's ANSI-coloured duplicate of the message.
+_RESERVED = frozenset(vars(logging.makeLogRecord({}))) | {
+    "message",
+    "asctime",
+    "taskName",
+    "color_message",
+}
 
 
 class JsonFormatter(logging.Formatter):

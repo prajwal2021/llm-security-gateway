@@ -108,7 +108,7 @@ add("timeseries", "Check duration p95", [(q("llmsec_detector_check_duration_seco
 add("timeseries", "Batch queue wait p95", [(q("llmsec_detector_queue_wait_seconds", 0.95, by="model"), "{{model}}")], 6, 6, unit="s",
     desc="Time a segment waits for its micro-batch. Rising wait with flat duration means the detector needs more replicas.")
 add("timeseries", "Mean batch size", [("sum by (model) (rate(llmsec_detector_batch_size_sum[$__rate_interval])) / sum by (model) (rate(llmsec_detector_batch_size_count[$__rate_interval]))", "{{model}}")], 12, 6)
-add("timeseries", "Scan cache hit ratio", [('sum by (check) (rate(llmsec_detector_cache_total{result="hit"}[$__rate_interval])) / sum by (check) (rate(llmsec_detector_cache_total[$__rate_interval]))', "{{check}}")], 18, 6, unit="percentunit",
+add("timeseries", "Scan cache hit ratio", [('sum by (check) (rate(llmsec_detector_cache_total{result=~"hit.*"}[$__rate_interval])) / sum by (check) (rate(llmsec_detector_cache_total[$__rate_interval]))', "{{check}}")], 18, 6, unit="percentunit",
     desc="Conversation history is re-sent every turn; hits here are scans that did not have to run again.")
 end_row()
 

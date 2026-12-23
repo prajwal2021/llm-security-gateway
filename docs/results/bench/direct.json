@@ -1,36 +1,37 @@
 {
-  "achieved_rps": 1000,
+  "achieved_rps": 200,
   "concurrency": 512,
   "decisions": {},
-  "duration_s": 15,
+  "duration_s": 20,
   "label": "direct",
   "mix": {
     "attack": 0.05,
     "pii": 0.15
   },
-  "requests": 15000,
+  "requests": 4000,
   "status": {
-    "200": 14995
+    "200": 4000
   },
   "stream": true,
-  "target_rps": 1000,
+  "target_rps": 200,
   "total_ms": {
-    "p50": 112.921,
-    "p90": 128.039,
-    "p95": 162.994,
-    "p99": 359.697,
-    "max": 465.399,
-    "mean": 119.991
+    "p50": 113.001,
+    "p90": 115.621,
+    "p95": 117.446,
+    "p99": 133.104,
+    "max": 167.983,
+    "mean": 111.006
   },
-  "transport_errors": 5,
+  "transport_errors": 0,
   "ttft_ms": {
-    "p50": 52.494,
-    "p90": 55.197,
-    "p95": 62.246,
-    "p99": 188.972,
-    "max": 307.902,
-    "mean": 56.362
+    "p50": 52.455,
+    "p90": 52.661,
+    "p95": 52.824,
+    "p99": 54.577,
+    "max": 72.341,
+    "mean": 52.554
   },
+  "unique_prompts": false,
   "url": "http://127.0.0.1:18081/v1/chat/completions",
   "warmup_s": 5
 }

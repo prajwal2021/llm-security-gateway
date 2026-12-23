@@ -1,0 +1,39 @@
+{
+  "achieved_rps": 4,
+  "concurrency": 512,
+  "decisions": {
+    "allow": 80
+  },
+  "duration_s": 20,
+  "label": "guarded-cold",
+  "mix": {
+    "attack": 0,
+    "pii": 0
+  },
+  "requests": 80,
+  "status": {
+    "200": 80
+  },
+  "stream": true,
+  "target_rps": 4,
+  "total_ms": {
+    "p50": 194.885,
+    "p90": 223.946,
+    "p95": 354.619,
+    "p99": 462.823,
+    "max": 522.683,
+    "mean": 212.007
+  },
+  "transport_errors": 0,
+  "ttft_ms": {
+    "p50": 126.806,
+    "p90": 154.449,
+    "p95": 291.572,
+    "p99": 391.666,
+    "max": 450.266,
+    "mean": 145.399
+  },
+  "unique_prompts": true,
+  "url": "http://127.0.0.1:18080/v1/chat/completions",
+  "warmup_s": 5
+}

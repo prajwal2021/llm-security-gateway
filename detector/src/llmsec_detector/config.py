@@ -26,10 +26,11 @@ class ConfigError(ValueError):
 
 
 def _default_torch_threads() -> int:
-    # Intra-op scaling for a 184M-parameter encoder flattens after about four
-    # threads, and the box also runs a second model, spaCy and the event loop.
-    # Half the logical cores, capped at four, keeps one forward pass from
-    # starving everything else (see README, "Threads").
+    # A conservative default, not a measured optimum. Two models, spaCy and the
+    # event loop share the box, so one forward pass should not claim every
+    # core: half the logical cores, capped at four. The eval's thread sweep on
+    # the development laptop showed no gain beyond one thread (see README,
+    # "Device and threads"), so sweep this on the deployment hardware.
     return max(1, min(4, (os.cpu_count() or 2) // 2))
 
 
@@ -119,7 +120,7 @@ class Settings:
             jailbreak_max_tokens=i("JAILBREAK_MAX_TOKENS", 256, minimum=16),
             batch_max_size=i("BATCH_MAX_SIZE", 16),
             batch_max_wait_ms=f("BATCH_MAX_WAIT_MS", 5.0),
-            batch_max_tokens=i("BATCH_MAX_TOKENS", 4096, minimum=16),
+            batch_max_tokens=i("BATCH_MAX_TOKENS", 2048, minimum=16),
             batch_queue_size=i("BATCH_QUEUE_SIZE", 512),
             redis_url=s("REDIS_URL", ""),
             cache_ttl_seconds=i("CACHE_TTL_SECONDS", 3600),

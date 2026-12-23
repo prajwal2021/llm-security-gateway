@@ -9,9 +9,12 @@ Why two tiers: the LRU answers in microseconds with no network hop and keeps
 working when Redis does not; Redis shares results across replicas and
 survives a restart.
 
-The cache is an optimisation and must never fail a scan. Redis errors are
-swallowed, counted, and trip a short circuit breaker so a dead Redis costs one
-timeout every few seconds rather than one per request.
+The cache is an optimisation and must never fail a scan. A Redis error or
+timeout is swallowed and opens a circuit breaker: requests stop touching Redis
+at once, and a background task probes it until it answers again. Request
+latency therefore pays for at most one failed round trip per outage, and never
+for reconnecting (a cold connection can take longer than the per-call budget,
+so recovery is not attempted on the request path).
 
 Entries are deterministic functions of (model version, text), so the LRU needs
 no TTL: an entry can never be stale, only evicted. The Redis TTL exists to
@@ -41,8 +44,10 @@ log = logging.getLogger(__name__)
 
 Source = Literal["hit_local", "hit_redis", "miss"]
 
-# How long Redis is left alone after a failure.
-_BREAKER_SECONDS: Final = 5.0
+# While the breaker is open, how often the background task probes Redis, and
+# how long one probe (connect + PING) may take.
+_PROBE_INTERVAL_SECONDS: Final = 5.0
+_PROBE_TIMEOUT_SECONDS: Final = 2.0
 
 
 def text_digest(text: str) -> str:
@@ -94,7 +99,9 @@ class ResultCache:
         self._lru: LruCache[dict[str, Any]] = LruCache(lru_size)
         self._ttl = ttl_seconds
         self._timeout = redis_timeout_ms / 1000.0
-        self._down_until = 0.0
+        self._healthy = True
+        self._closed = False
+        self._probe: asyncio.Task[None] | None = None
         self._writes: set[asyncio.Task[None]] = set()
         self._redis: aioredis.Redis | None = None
         if redis_url:
@@ -114,18 +121,43 @@ class ResultCache:
         return f"scan:{version}:{digest}"
 
     def _redis_usable(self) -> bool:
-        return self._redis is not None and time.monotonic() >= self._down_until
+        return self._redis is not None and self._healthy
+
+    async def _ping(self) -> bool:
+        assert self._redis is not None
+        try:
+            async with asyncio.timeout(_PROBE_TIMEOUT_SECONDS):
+                await self._redis.ping()
+        except (RedisError, OSError, TimeoutError):
+            return False
+        return True
+
+    async def connect(self) -> None:
+        """Open the first connection at startup, with a generous budget.
+
+        Without this the first request would pay for the TCP and protocol
+        handshake inside its 50 ms cache budget, time out, and open the
+        breaker on a perfectly healthy Redis.
+        """
+        if self._redis is not None and not await self._ping():
+            self._trip("connect", ConnectionError("no answer to PING"))
 
     def _trip(self, operation: str, exc: BaseException) -> None:
-        self._down_until = time.monotonic() + _BREAKER_SECONDS
+        if not self._healthy or self._closed:
+            return
+        self._healthy = False
         log.warning(
-            "redis_unavailable",
-            extra={
-                "operation": operation,
-                "error": type(exc).__name__,
-                "retry_in_s": _BREAKER_SECONDS,
-            },
+            "redis_unavailable", extra={"operation": operation, "error": type(exc).__name__}
         )
+        self._probe = asyncio.get_running_loop().create_task(self._recover(), name="redis-probe")
+
+    async def _recover(self) -> None:
+        while True:
+            await asyncio.sleep(_PROBE_INTERVAL_SECONDS)
+            if await self._ping():
+                self._healthy = True
+                log.info("redis_recovered")
+                return
 
     async def get_many(
         self,
@@ -194,6 +226,10 @@ class ResultCache:
             await asyncio.gather(*self._writes, return_exceptions=True)
 
     async def close(self) -> None:
+        self._closed = True
+        if self._probe is not None:
+            self._probe.cancel()
+            await asyncio.gather(self._probe, return_exceptions=True)
         await self.flush_writes()
         if self._redis is not None:
             try:

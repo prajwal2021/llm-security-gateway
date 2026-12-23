@@ -67,6 +67,11 @@ services:
       <<: *python-env
       DETECTOR_STUB: ${DETECTOR_STUB:-0}
       JAILBREAK_MODEL: ${JAILBREAK_MODEL:-facebook/bart-large-mnli}
+      # On CPU the NLI model costs ~0.6 s per segment, which does not fit an
+      # interactive deadline. "gated" runs it only when the cheap signals are
+      # not clean (measured trade-off in docs/results/detector_eval.md). Use
+      # "always" with a GPU.
+      JAILBREAK_TIERING: ${JAILBREAK_TIERING:-gated}
     volumes:
       - models:/models
     ports:

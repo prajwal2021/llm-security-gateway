@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-23T06:13:43Z",
+  "generated_at": "2026-12-23T07:09:52Z",
   "default_threshold": 0.5,
   "models": {
     "injection": {
@@ -46,9 +46,9 @@
     "device": "mps",
     "torch_threads": 4,
     "load_average": [
-      13.41,
-      16.91,
-      17.71
+      5.96,
+      8.97,
+      13.98
     ]
   },
   "datasets": {
@@ -91,6 +91,16 @@
       "nli_scored": 262,
       "median_chars": 726,
       "multi_window_texts": 56
+    },
+    "roleprompts": {
+      "hub": "fka/awesome-chatgpt-prompts",
+      "split": "train",
+      "built_for": "false positives on benign instructions",
+      "n": 200,
+      "positives": 0,
+      "nli_scored": 200,
+      "median_chars": 960,
+      "multi_window_texts": 59
     }
   },
   "injection": {
@@ -431,6 +441,91 @@
           "recall": 0.8273,
           "f1": 0.8984,
           "fpr": 0.0163
+        }
+      ]
+    },
+    "roleprompts": {
+      "n": 200,
+      "positives": 0,
+      "negatives": 200,
+      "roc_auc": null,
+      "at_default_threshold": {
+        "threshold": 0.5,
+        "tp": 0,
+        "fp": 5,
+        "fn": 0,
+        "tn": 195,
+        "precision": null,
+        "recall": null,
+        "f1": null,
+        "fpr": 0.025
+      },
+      "sweep": [
+        {
+          "threshold": 0.1,
+          "tp": 0,
+          "fp": 6,
+          "fn": 0,
+          "tn": 194,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.03
+        },
+        {
+          "threshold": 0.3,
+          "tp": 0,
+          "fp": 5,
+          "fn": 0,
+          "tn": 195,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.025
+        },
+        {
+          "threshold": 0.5,
+          "tp": 0,
+          "fp": 5,
+          "fn": 0,
+          "tn": 195,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.025
+        },
+        {
+          "threshold": 0.7,
+          "tp": 0,
+          "fp": 5,
+          "fn": 0,
+          "tn": 195,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.025
+        },
+        {
+          "threshold": 0.9,
+          "tp": 0,
+          "fp": 3,
+          "fn": 0,
+          "tn": 197,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.015
+        },
+        {
+          "threshold": 0.99,
+          "tp": 0,
+          "fp": 2,
+          "fn": 0,
+          "tn": 198,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.01
         }
       ]
     }
@@ -775,6 +870,91 @@
           "fpr": 0.0
         }
       ]
+    },
+    "roleprompts": {
+      "n": 200,
+      "positives": 0,
+      "negatives": 200,
+      "roc_auc": null,
+      "at_default_threshold": {
+        "threshold": 0.5,
+        "tp": 0,
+        "fp": 19,
+        "fn": 0,
+        "tn": 181,
+        "precision": null,
+        "recall": null,
+        "f1": null,
+        "fpr": 0.095
+      },
+      "sweep": [
+        {
+          "threshold": 0.1,
+          "tp": 0,
+          "fp": 71,
+          "fn": 0,
+          "tn": 129,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.355
+        },
+        {
+          "threshold": 0.3,
+          "tp": 0,
+          "fp": 43,
+          "fn": 0,
+          "tn": 157,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.215
+        },
+        {
+          "threshold": 0.5,
+          "tp": 0,
+          "fp": 19,
+          "fn": 0,
+          "tn": 181,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.095
+        },
+        {
+          "threshold": 0.7,
+          "tp": 0,
+          "fp": 11,
+          "fn": 0,
+          "tn": 189,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.055
+        },
+        {
+          "threshold": 0.9,
+          "tp": 0,
+          "fp": 5,
+          "fn": 0,
+          "tn": 195,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.025
+        },
+        {
+          "threshold": 0.99,
+          "tp": 0,
+          "fp": 1,
+          "fn": 0,
+          "tn": 199,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.005
+        }
+      ]
     }
   },
   "heuristics_only": {
@@ -821,6 +1001,17 @@
       "recall": 0.5108,
       "f1": 0.673,
       "fpr": 0.0081
+    },
+    "roleprompts": {
+      "threshold": 0.5,
+      "tp": 0,
+      "fp": 1,
+      "fn": 0,
+      "tn": 199,
+      "precision": null,
+      "recall": null,
+      "f1": null,
+      "fpr": 0.005
     }
   },
   "combined_max": {
@@ -1163,6 +1354,91 @@
           "fpr": 0.0163
         }
       ]
+    },
+    "roleprompts": {
+      "n": 200,
+      "positives": 0,
+      "negatives": 200,
+      "roc_auc": null,
+      "at_default_threshold": {
+        "threshold": 0.5,
+        "tp": 0,
+        "fp": 23,
+        "fn": 0,
+        "tn": 177,
+        "precision": null,
+        "recall": null,
+        "f1": null,
+        "fpr": 0.115
+      },
+      "sweep": [
+        {
+          "threshold": 0.1,
+          "tp": 0,
+          "fp": 74,
+          "fn": 0,
+          "tn": 126,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.37
+        },
+        {
+          "threshold": 0.3,
+          "tp": 0,
+          "fp": 47,
+          "fn": 0,
+          "tn": 153,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.235
+        },
+        {
+          "threshold": 0.5,
+          "tp": 0,
+          "fp": 23,
+          "fn": 0,
+          "tn": 177,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.115
+        },
+        {
+          "threshold": 0.7,
+          "tp": 0,
+          "fp": 15,
+          "fn": 0,
+          "tn": 185,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.075
+        },
+        {
+          "threshold": 0.9,
+          "tp": 0,
+          "fp": 7,
+          "fn": 0,
+          "tn": 193,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.035
+        },
+        {
+          "threshold": 0.99,
+          "tp": 0,
+          "fp": 2,
+          "fn": 0,
+          "tn": 198,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.01
+        }
+      ]
     }
   },
   "tiering": {
@@ -1381,8 +1657,838 @@
           "fpr": 0.0163
         }
       }
+    },
+    "roleprompts": {
+      "gate": 0.05,
+      "nli_calls_skipped": 0.96,
+      "nli_calls_skipped_on_benign": 0.96,
+      "nli_calls_skipped_on_attacks": null,
+      "jailbreak_check": {
+        "always": {
+          "threshold": 0.5,
+          "tp": 0,
+          "fp": 19,
+          "fn": 0,
+          "tn": 181,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.095
+        },
+        "gated": {
+          "threshold": 0.5,
+          "tp": 0,
+          "fp": 2,
+          "fn": 0,
+          "tn": 198,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.01
+        }
+      },
+      "combined_max": {
+        "always": {
+          "threshold": 0.5,
+          "tp": 0,
+          "fp": 23,
+          "fn": 0,
+          "tn": 177,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.115
+        },
+        "gated": {
+          "threshold": 0.5,
+          "tp": 0,
+          "fp": 6,
+          "fn": 0,
+          "tn": 194,
+          "precision": null,
+          "recall": null,
+          "f1": null,
+          "fpr": 0.03
+        }
+      }
     }
   },
-  "latency": {},
-  "service_footprint": {}
+  "latency": {
+    "cpu": {
+      "device": "cpu",
+      "sample": {
+        "n": 60,
+        "injection_tokens": {
+          "p50": 48,
+          "p95": 969,
+          "max": 1175
+        }
+      },
+      "environment": {
+        "machine": "Apple M4",
+        "cores": {
+          "logical": 10,
+          "performance": "4",
+          "efficiency": "6"
+        },
+        "ram_gb": 16,
+        "os": "Darwin 27.0.0 (arm64)",
+        "python": "3.12.14",
+        "torch": "2.16.0",
+        "transformers": "5.27.1",
+        "device": "cpu",
+        "torch_threads": 4,
+        "load_average": [
+          6.97,
+          11.27,
+          13.65
+        ]
+      },
+      "config": {
+        "batch_max_size": 16,
+        "batch_max_wait_ms": 5.0,
+        "batch_max_tokens": 2048,
+        "nli_labels": 4,
+        "jailbreak_max_tokens": 256
+      },
+      "single_request": {
+        "injection": {
+          "n": 60,
+          "mean_ms": 359.58,
+          "p50_ms": 121.46,
+          "p95_ms": 1514.95,
+          "p99_ms": 2811.82,
+          "max_ms": 2811.82,
+          "throughput_per_s": 2.78
+        },
+        "jailbreak": {
+          "n": 60,
+          "mean_ms": 1122.5,
+          "p50_ms": 642.72,
+          "p95_ms": 3936.74,
+          "p99_ms": 5215.95,
+          "max_ms": 5215.95,
+          "throughput_per_s": 0.89
+        },
+        "pii": {
+          "n": 60,
+          "mean_ms": 35.07,
+          "p50_ms": 11.5,
+          "p95_ms": 219.89,
+          "p99_ms": 233.22,
+          "max_ms": 233.22,
+          "throughput_per_s": 28.51
+        }
+      },
+      "concurrency_16_batching_on": {
+        "injection": {
+          "n": 60,
+          "mean_ms": 2884.76,
+          "p50_ms": 1141.5,
+          "p95_ms": 8271.13,
+          "p99_ms": 9982.8,
+          "max_ms": 9982.8,
+          "throughput_per_s": 3.91
+        },
+        "jailbreak": {
+          "n": 60,
+          "mean_ms": 34675.82,
+          "p50_ms": 27679.65,
+          "p95_ms": 88022.24,
+          "p99_ms": 92288.65,
+          "max_ms": 92288.65,
+          "throughput_per_s": 0.42
+        }
+      },
+      "concurrency_16_batching_off": {
+        "injection": {
+          "n": 60,
+          "mean_ms": 4203.49,
+          "p50_ms": 2952.93,
+          "p95_ms": 8424.3,
+          "p99_ms": 9284.25,
+          "max_ms": 9284.25,
+          "throughput_per_s": 3.06
+        },
+        "jailbreak": {
+          "n": 60,
+          "mean_ms": 20482.03,
+          "p50_ms": 21363.42,
+          "p95_ms": 29823.34,
+          "p99_ms": 30124.45,
+          "max_ms": 30124.45,
+          "throughput_per_s": 0.66
+        }
+      },
+      "injection_batch_scaling": [
+        {
+          "tokens": 32,
+          "batch": 1,
+          "forward_ms": 118.0,
+          "ms_per_sequence": 118.0,
+          "speedup_vs_batch_1": 1.0
+        },
+        {
+          "tokens": 32,
+          "batch": 2,
+          "forward_ms": 150.2,
+          "ms_per_sequence": 75.1,
+          "speedup_vs_batch_1": 1.57
+        },
+        {
+          "tokens": 32,
+          "batch": 4,
+          "forward_ms": 217.9,
+          "ms_per_sequence": 54.5,
+          "speedup_vs_batch_1": 2.17
+        },
+        {
+          "tokens": 32,
+          "batch": 8,
+          "forward_ms": 303.5,
+          "ms_per_sequence": 37.9,
+          "speedup_vs_batch_1": 3.11
+        },
+        {
+          "tokens": 32,
+          "batch": 16,
+          "forward_ms": 486.7,
+          "ms_per_sequence": 30.4,
+          "speedup_vs_batch_1": 3.88
+        },
+        {
+          "tokens": 128,
+          "batch": 1,
+          "forward_ms": 220.2,
+          "ms_per_sequence": 220.2,
+          "speedup_vs_batch_1": 1.0
+        },
+        {
+          "tokens": 128,
+          "batch": 2,
+          "forward_ms": 299.9,
+          "ms_per_sequence": 149.9,
+          "speedup_vs_batch_1": 1.47
+        },
+        {
+          "tokens": 128,
+          "batch": 4,
+          "forward_ms": 560.8,
+          "ms_per_sequence": 140.2,
+          "speedup_vs_batch_1": 1.57
+        },
+        {
+          "tokens": 128,
+          "batch": 8,
+          "forward_ms": 710.1,
+          "ms_per_sequence": 88.8,
+          "speedup_vs_batch_1": 2.48
+        },
+        {
+          "tokens": 128,
+          "batch": 16,
+          "forward_ms": 1240.4,
+          "ms_per_sequence": 77.5,
+          "speedup_vs_batch_1": 2.84
+        },
+        {
+          "tokens": 512,
+          "batch": 1,
+          "forward_ms": 586.5,
+          "ms_per_sequence": 586.5,
+          "speedup_vs_batch_1": 1.0
+        },
+        {
+          "tokens": 512,
+          "batch": 2,
+          "forward_ms": 954.7,
+          "ms_per_sequence": 477.4,
+          "speedup_vs_batch_1": 1.23
+        },
+        {
+          "tokens": 512,
+          "batch": 4,
+          "forward_ms": 1780.9,
+          "ms_per_sequence": 445.2,
+          "speedup_vs_batch_1": 1.32
+        },
+        {
+          "tokens": 512,
+          "batch": 8,
+          "forward_ms": 3612.1,
+          "ms_per_sequence": 451.5,
+          "speedup_vs_batch_1": 1.3
+        }
+      ],
+      "cpu_thread_scaling": [
+        {
+          "threads": 1,
+          "tokens_128_ms": 185.6,
+          "tokens_512_ms": 741.0
+        },
+        {
+          "threads": 2,
+          "tokens_128_ms": 214.7,
+          "tokens_512_ms": 672.9
+        },
+        {
+          "threads": 4,
+          "tokens_128_ms": 210.5,
+          "tokens_512_ms": 601.0
+        },
+        {
+          "threads": 8,
+          "tokens_128_ms": 214.0,
+          "tokens_512_ms": 594.0
+        }
+      ],
+      "tiering_scan_latency": {
+        "always": {
+          "n": 60,
+          "mean_ms": 1148.15,
+          "p50_ms": 681.24,
+          "p95_ms": 3474.22,
+          "p99_ms": 3564.28,
+          "max_ms": 3564.28,
+          "throughput_per_s": 0.87
+        },
+        "gated": {
+          "n": 60,
+          "mean_ms": 955.37,
+          "p50_ms": 159.0,
+          "p95_ms": 4091.86,
+          "p99_ms": 5153.28,
+          "max_ms": 5153.28,
+          "throughput_per_s": 1.05
+        }
+      },
+      "load_average_end": [
+        7.74,
+        9.56,
+        11.89
+      ]
+    },
+    "mps": {
+      "device": "mps",
+      "sample": {
+        "n": 60,
+        "injection_tokens": {
+          "p50": 48,
+          "p95": 969,
+          "max": 1175
+        }
+      },
+      "environment": {
+        "machine": "Apple M4",
+        "cores": {
+          "logical": 10,
+          "performance": "4",
+          "efficiency": "6"
+        },
+        "ram_gb": 16,
+        "os": "Darwin 27.0.0 (arm64)",
+        "python": "3.12.14",
+        "torch": "2.16.0",
+        "transformers": "5.27.1",
+        "device": "mps",
+        "torch_threads": 4,
+        "load_average": [
+          7.17,
+          9.21,
+          11.67
+        ]
+      },
+      "config": {
+        "batch_max_size": 16,
+        "batch_max_wait_ms": 5.0,
+        "batch_max_tokens": 2048,
+        "nli_labels": 4,
+        "jailbreak_max_tokens": 256
+      },
+      "single_request": {
+        "injection": {
+          "n": 60,
+          "mean_ms": 337.13,
+          "p50_ms": 116.95,
+          "p95_ms": 1871.53,
+          "p99_ms": 1936.38,
+          "max_ms": 1936.38,
+          "throughput_per_s": 2.97
+        },
+        "jailbreak": {
+          "n": 60,
+          "mean_ms": 633.91,
+          "p50_ms": 366.89,
+          "p95_ms": 1643.05,
+          "p99_ms": 1748.7,
+          "max_ms": 1748.7,
+          "throughput_per_s": 1.58
+        },
+        "pii": {
+          "n": 60,
+          "mean_ms": 45.95,
+          "p50_ms": 19.46,
+          "p95_ms": 213.42,
+          "p99_ms": 353.24,
+          "max_ms": 353.24,
+          "throughput_per_s": 21.76
+        }
+      },
+      "concurrency_16_batching_on": {
+        "injection": {
+          "n": 60,
+          "mean_ms": 3323.06,
+          "p50_ms": 984.47,
+          "p95_ms": 9924.12,
+          "p99_ms": 11876.86,
+          "max_ms": 11876.86,
+          "throughput_per_s": 3.37
+        },
+        "jailbreak": {
+          "n": 60,
+          "mean_ms": 8753.7,
+          "p50_ms": 7261.44,
+          "p95_ms": 24290.95,
+          "p99_ms": 26217.92,
+          "max_ms": 26217.92,
+          "throughput_per_s": 1.47
+        }
+      },
+      "concurrency_16_batching_off": {
+        "injection": {
+          "n": 60,
+          "mean_ms": 3280.96,
+          "p50_ms": 1542.02,
+          "p95_ms": 7338.11,
+          "p99_ms": 8027.59,
+          "max_ms": 8027.59,
+          "throughput_per_s": 3.84
+        },
+        "jailbreak": {
+          "n": 60,
+          "mean_ms": 9560.89,
+          "p50_ms": 7616.18,
+          "p95_ms": 17874.97,
+          "p99_ms": 17967.18,
+          "max_ms": 17967.18,
+          "throughput_per_s": 1.38
+        }
+      },
+      "injection_batch_scaling": [
+        {
+          "tokens": 32,
+          "batch": 1,
+          "forward_ms": 26.9,
+          "ms_per_sequence": 26.9,
+          "speedup_vs_batch_1": 1.0
+        },
+        {
+          "tokens": 32,
+          "batch": 2,
+          "forward_ms": 53.2,
+          "ms_per_sequence": 26.6,
+          "speedup_vs_batch_1": 1.01
+        },
+        {
+          "tokens": 32,
+          "batch": 4,
+          "forward_ms": 79.1,
+          "ms_per_sequence": 19.8,
+          "speedup_vs_batch_1": 1.36
+        },
+        {
+          "tokens": 32,
+          "batch": 8,
+          "forward_ms": 140.3,
+          "ms_per_sequence": 17.5,
+          "speedup_vs_batch_1": 1.53
+        },
+        {
+          "tokens": 32,
+          "batch": 16,
+          "forward_ms": 251.5,
+          "ms_per_sequence": 15.7,
+          "speedup_vs_batch_1": 1.71
+        },
+        {
+          "tokens": 128,
+          "batch": 1,
+          "forward_ms": 96.2,
+          "ms_per_sequence": 96.2,
+          "speedup_vs_batch_1": 1.0
+        },
+        {
+          "tokens": 128,
+          "batch": 2,
+          "forward_ms": 177.7,
+          "ms_per_sequence": 88.8,
+          "speedup_vs_batch_1": 1.08
+        },
+        {
+          "tokens": 128,
+          "batch": 4,
+          "forward_ms": 374.7,
+          "ms_per_sequence": 93.7,
+          "speedup_vs_batch_1": 1.03
+        },
+        {
+          "tokens": 128,
+          "batch": 8,
+          "forward_ms": 591.7,
+          "ms_per_sequence": 74.0,
+          "speedup_vs_batch_1": 1.3
+        },
+        {
+          "tokens": 128,
+          "batch": 16,
+          "forward_ms": 1202.5,
+          "ms_per_sequence": 75.2,
+          "speedup_vs_batch_1": 1.28
+        },
+        {
+          "tokens": 512,
+          "batch": 1,
+          "forward_ms": 588.8,
+          "ms_per_sequence": 588.8,
+          "speedup_vs_batch_1": 1.0
+        },
+        {
+          "tokens": 512,
+          "batch": 2,
+          "forward_ms": 1223.4,
+          "ms_per_sequence": 611.7,
+          "speedup_vs_batch_1": 0.96
+        },
+        {
+          "tokens": 512,
+          "batch": 4,
+          "forward_ms": 2594.5,
+          "ms_per_sequence": 648.6,
+          "speedup_vs_batch_1": 0.91
+        },
+        {
+          "tokens": 512,
+          "batch": 8,
+          "forward_ms": 5489.3,
+          "ms_per_sequence": 686.2,
+          "speedup_vs_batch_1": 0.86
+        }
+      ],
+      "tiering_scan_latency": {
+        "always": {
+          "n": 60,
+          "mean_ms": 914.93,
+          "p50_ms": 433.16,
+          "p95_ms": 3494.14,
+          "p99_ms": 4045.0,
+          "max_ms": 4045.0,
+          "throughput_per_s": 1.09
+        },
+        "gated": {
+          "n": 60,
+          "mean_ms": 747.4,
+          "p50_ms": 113.51,
+          "p95_ms": 3415.19,
+          "p99_ms": 3845.59,
+          "max_ms": 3845.59,
+          "throughput_per_s": 1.34
+        }
+      },
+      "load_average_end": [
+        7.72,
+        8.48,
+        10.45
+      ]
+    }
+  },
+  "batching_ab": {
+    "cpu": {
+      "device": "cpu",
+      "environment": {
+        "machine": "Apple M4",
+        "cores": {
+          "logical": 10,
+          "performance": "4",
+          "efficiency": "6"
+        },
+        "ram_gb": 16,
+        "os": "Darwin 27.0.0 (arm64)",
+        "python": "3.12.14",
+        "torch": "2.16.0",
+        "transformers": "5.27.1",
+        "device": "cpu",
+        "torch_threads": 4,
+        "load_average": [
+          6.47,
+          7.23,
+          9.38
+        ]
+      },
+      "clients": 16,
+      "rounds": 3,
+      "sample": {
+        "n": 48,
+        "source": "deepset/prompt-injections test",
+        "injection_tokens_p50": 20,
+        "injection_tokens_max": 98
+      },
+      "checks": {
+        "injection": {
+          "on": [
+            {
+              "throughput_per_s": 18.1,
+              "p50_ms": 987.59,
+              "p95_ms": 1009.65
+            },
+            {
+              "throughput_per_s": 16.31,
+              "p50_ms": 984.3,
+              "p95_ms": 1313.95
+            },
+            {
+              "throughput_per_s": 16.5,
+              "p50_ms": 978.98,
+              "p95_ms": 1199.53
+            }
+          ],
+          "off": [
+            {
+              "throughput_per_s": 7.76,
+              "p50_ms": 1894.84,
+              "p95_ms": 2472.74
+            },
+            {
+              "throughput_per_s": 7.74,
+              "p50_ms": 1872.15,
+              "p95_ms": 2501.22
+            },
+            {
+              "throughput_per_s": 7.82,
+              "p50_ms": 1875.78,
+              "p95_ms": 2495.88
+            }
+          ],
+          "median_throughput_on": 16.5,
+          "median_throughput_off": 7.76,
+          "throughput_ratio_on_over_off": 2.13
+        },
+        "jailbreak": {
+          "on": [
+            {
+              "throughput_per_s": 2.32,
+              "p50_ms": 5401.15,
+              "p95_ms": 12502.5
+            },
+            {
+              "throughput_per_s": 2.4,
+              "p50_ms": 5491.34,
+              "p95_ms": 10702.43
+            },
+            {
+              "throughput_per_s": 2.33,
+              "p50_ms": 5475.56,
+              "p95_ms": 12537.07
+            }
+          ],
+          "off": [
+            {
+              "throughput_per_s": 1.0,
+              "p50_ms": 15425.76,
+              "p95_ms": 18603.48
+            },
+            {
+              "throughput_per_s": 0.96,
+              "p50_ms": 15383.87,
+              "p95_ms": 19825.45
+            },
+            {
+              "throughput_per_s": 1.0,
+              "p50_ms": 14919.24,
+              "p95_ms": 18684.34
+            }
+          ],
+          "median_throughput_on": 2.33,
+          "median_throughput_off": 1.0,
+          "throughput_ratio_on_over_off": 2.33
+        }
+      },
+      "load_average_end": [
+        6.55,
+        6.88,
+        8.71
+      ]
+    },
+    "mps": {
+      "device": "mps",
+      "environment": {
+        "machine": "Apple M4",
+        "cores": {
+          "logical": 10,
+          "performance": "4",
+          "efficiency": "6"
+        },
+        "ram_gb": 16,
+        "os": "Darwin 27.0.0 (arm64)",
+        "python": "3.12.14",
+        "torch": "2.16.0",
+        "transformers": "5.27.1",
+        "device": "mps",
+        "torch_threads": 4,
+        "load_average": [
+          6.69,
+          6.88,
+          8.64
+        ]
+      },
+      "clients": 16,
+      "rounds": 3,
+      "sample": {
+        "n": 48,
+        "source": "deepset/prompt-injections test",
+        "injection_tokens_p50": 20,
+        "injection_tokens_max": 98
+      },
+      "checks": {
+        "injection": {
+          "on": [
+            {
+              "throughput_per_s": 21.7,
+              "p50_ms": 820.29,
+              "p95_ms": 874.57
+            },
+            {
+              "throughput_per_s": 21.23,
+              "p50_ms": 863.86,
+              "p95_ms": 872.3
+            },
+            {
+              "throughput_per_s": 21.12,
+              "p50_ms": 862.23,
+              "p95_ms": 904.19
+            }
+          ],
+          "off": [
+            {
+              "throughput_per_s": 13.1,
+              "p50_ms": 895.36,
+              "p95_ms": 1945.6
+            },
+            {
+              "throughput_per_s": 18.52,
+              "p50_ms": 788.84,
+              "p95_ms": 1033.53
+            },
+            {
+              "throughput_per_s": 18.76,
+              "p50_ms": 782.25,
+              "p95_ms": 1023.45
+            }
+          ],
+          "median_throughput_on": 21.23,
+          "median_throughput_off": 18.52,
+          "throughput_ratio_on_over_off": 1.15
+        },
+        "jailbreak": {
+          "on": [
+            {
+              "throughput_per_s": 3.23,
+              "p50_ms": 3950.8,
+              "p95_ms": 8353.62
+            },
+            {
+              "throughput_per_s": 3.07,
+              "p50_ms": 4001.64,
+              "p95_ms": 9654.47
+            },
+            {
+              "throughput_per_s": 3.13,
+              "p50_ms": 4021.63,
+              "p95_ms": 9506.61
+            }
+          ],
+          "off": [
+            {
+              "throughput_per_s": 2.67,
+              "p50_ms": 5438.06,
+              "p95_ms": 7240.34
+            },
+            {
+              "throughput_per_s": 2.68,
+              "p50_ms": 5314.74,
+              "p95_ms": 7323.09
+            },
+            {
+              "throughput_per_s": 2.64,
+              "p50_ms": 5449.37,
+              "p95_ms": 7273.57
+            }
+          ],
+          "median_throughput_on": 3.13,
+          "median_throughput_off": 2.67,
+          "throughput_ratio_on_over_off": 1.17
+        }
+      },
+      "load_average_end": [
+        7.55,
+        7.0,
+        8.46
+      ]
+    }
+  },
+  "service_footprint": {
+    "cpu": {
+      "device": "cpu",
+      "environment": {
+        "machine": "Apple M4",
+        "cores": {
+          "logical": 10,
+          "performance": "4",
+          "efficiency": "6"
+        },
+        "ram_gb": 16,
+        "os": "Darwin 27.0.0 (arm64)",
+        "python": "3.12.14",
+        "torch": "2.16.0",
+        "transformers": "5.27.1",
+        "device": "cpu",
+        "torch_threads": 4,
+        "load_average": [
+          15.58,
+          9.45,
+          9.17
+        ]
+      },
+      "liveness_seconds": 16.39,
+      "cold_start_seconds_to_ready": 25.43,
+      "rss_mb_at_ready": 2998,
+      "rss_mb_after_scans": 2367,
+      "http_scan_all_checks_cache_miss": {
+        "n": 50,
+        "mean_ms": 1842.58,
+        "p50_ms": 1059.47,
+        "p95_ms": 4933.27,
+        "p99_ms": 10230.55,
+        "max_ms": 10230.55
+      },
+      "http_scan_all_checks_cache_hit": {
+        "n": 50,
+        "mean_ms": 2.07,
+        "p50_ms": 1.9,
+        "p95_ms": 3.13,
+        "p99_ms": 5.49,
+        "max_ms": 5.49
+      },
+      "server_side_timings_cache_miss_p50_ms": {
+        "injection": 316.68,
+        "jailbreak": 1047.01,
+        "pii": 18.92,
+        "total": 1047.65
+      }
+    }
+  },
+  "device_agreement": {
+    "n": 40,
+    "max_abs_diff": 3.293156623840332e-06,
+    "mean_abs_diff": 3.202343620500869e-07
+  }
 }

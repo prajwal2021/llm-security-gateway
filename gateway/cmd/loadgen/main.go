@@ -97,6 +97,7 @@ func main() {
 	pPII := flag.Float64("pii", 0.15, "fraction of prompts containing PII")
 	pAttack := flag.Float64("attack", 0.05, "fraction of prompts that are attacks")
 	warmup := flag.Duration("warmup", 5*time.Second, "load applied before measurement starts; its samples are discarded")
+	unique := flag.Bool("unique", false, "append a nonce to every prompt so no request can be served from a scan cache")
 	label := flag.String("label", "run", "label recorded in the output")
 	out := flag.String("out", "", "write the JSON summary to this file")
 	flag.Parse()
@@ -121,7 +122,11 @@ func main() {
 	shoot := func(scheduled time.Time, seq int) {
 		defer wg.Done()
 		defer func() { <-sem }()
-		s := one(client, *url, *key, prompt(*pPII, *pAttack), *stream, scheduled, seq)
+		text := prompt(*pPII, *pAttack)
+		if *unique {
+			text = fmt.Sprintf("%s (ref %d-%d)", text, begin.UnixNano()%1_000_000, seq)
+		}
+		s := one(client, *url, *key, text, *stream, scheduled, seq)
 		if scheduled.Before(start) {
 			return
 		}
@@ -174,7 +179,7 @@ func main() {
 		"achieved_rps": float64(len(samples)) / elapsed.Seconds(),
 		"status":       statuses, "decisions": decisions,
 		"ttft_ms": summarize(ttft), "total_ms": summarize(total),
-		"mix": map[string]float64{"pii": *pPII, "attack": *pAttack},
+		"mix": map[string]float64{"pii": *pPII, "attack": *pAttack}, "unique_prompts": *unique,
 	}
 	b, _ := json.MarshalIndent(summary, "", "  ")
 	fmt.Println(string(b))

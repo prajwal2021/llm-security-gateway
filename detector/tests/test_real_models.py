@@ -14,7 +14,9 @@ pytestmark = pytest.mark.slow
 def test_real_models_end_to_end() -> None:
     """Loads both real models (downloads ~2.4 GB on first run) and checks that
     the scores point the right way. Run with `pytest -m slow`."""
-    settings = Settings.from_env({"LOG_LEVEL": "WARNING"})
+    # This test is about scores, not speed: the server-side deadline is lifted
+    # so a slow or busy machine cannot turn it into a 503.
+    settings = Settings.from_env({"LOG_LEVEL": "WARNING", "DETECTOR_REQUEST_TIMEOUT_MS": "300000"})
     with TestClient(create_app(settings)) as client:
         wait_ready(client, timeout=600.0)
         ready = client.get("/readyz").json()

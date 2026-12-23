@@ -446,7 +446,12 @@ detector slot and upstream connection; with it, saturation of one tenant is a
   connections (a streaming proxy can be saturated on file descriptors and
   memory long before CPU). Slow scale-down, since removing a pod ends its
   streams.
-- **Detector.** The bottleneck. CPU-bound; scale on CPU. Throughput per replica
+- **Detector.** The bottleneck, and the latency budget. Measured on CPU:
+  about 120 ms per short segment for the injection model and about 640 ms for
+  the zero-shot NLI check, against under a millisecond for the proxy. The
+  gateway's default 800 ms deadline is only met on CPU with gated tiering and
+  the cache; `always` mode needs a GPU, and long first-time inputs take
+  seconds either way. CPU-bound; scale on CPU. Throughput per replica
   comes from dynamic micro-batching (many requests share a forward pass) and
   the content-hash cache (history re-sent each turn is not re-scanned). The
   jailbreak NLI model costs several times the injection classifier; `gated`

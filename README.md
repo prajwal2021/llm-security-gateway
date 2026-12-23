@@ -123,6 +123,26 @@ noisy. A CPU profile at 800 req/s shows the gateway using about two thirds of
 one core, most of it in read/write syscalls; the gateway process on the live
 deployment holds about 64 MB.
 
+**With the detector on the path** (real models on CPU, gated tiering, 4
+req/s, short prompts, same laptop under load; time to first token against a
+50 ms upstream):
+
+| Case | p50 | p95 | Added at p50 |
+|---|---|---|---|
+| Direct to upstream | 52.5 ms | 52.8 ms | |
+| Prompt already in the scan cache (history re-sent each turn) | 63.1 ms | 64.1 ms | +11 ms |
+| Prompt never seen before | 126.8 ms | 291.6 ms | +74 ms |
+
+The detector, not the proxy, is the latency budget. In process on this CPU
+the injection model takes about 120 ms per short segment and the zero-shot
+NLI check about 640 ms (four forward passes); a full first-time scan in
+`always` mode is about 1.1 s at p50 over HTTP and does not fit an interactive
+deadline. Long first-time inputs (several 512-token windows) take seconds in
+every configuration measured. What makes it usable on CPU is the cache (1.9 ms
+on a hit) and gated tiering; `always` mode wants a GPU. Micro-batching doubles
+throughput on short prompts (2.1× injection, 2.3× NLI at 16 clients) and gains
+little on long ones. The detector process holds about 3 GB.
+
 **Detector quality** (real models, public datasets, threshold 0.5;
 [`docs/results/detector_eval.md`](docs/results/detector_eval.md)):
 
@@ -140,7 +160,9 @@ these benchmarks may overlap its training data. Recall on `deepset` is 0.37;
 that set includes German prompts and the model is English-centric, which is a
 likely cause, though the eval does not break recall down by language. The
 jailbreak check is zero-shot; its label set was chosen on the train split and
-the test split scored once. Benchmarks also flatter false positives: on the
+the test split scored once. On 200 benign role-play prompts
+(`fka/awesome-chatgpt-prompts`) the injection model flagged 2.5 % and the
+NLI check 9.5 %. Benchmarks also flatter false positives: on the
 live deployment the injection model blocked "Q3: what is the capital of
 France?". That is why thresholds are per tenant and why flag-only and shadow
 modes exist.

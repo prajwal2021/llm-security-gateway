@@ -24,10 +24,11 @@ GATEWAY_CONFIG=scripts/bench/gateway.bench.json GATEWAY_LISTEN_ADDR=127.0.0.1:18
   DETECTOR_URL="${DETECTOR_URL:-}" gateway/bin/gateway >/tmp/llmsec-bench-gateway.log 2>&1 & pids+=($!)
 for _ in $(seq 50); do curl -sf 127.0.0.1:19100/readyz >/dev/null && break; sleep 0.1; done
 
-run() { # label url key
-  gateway/bin/loadgen -label "$1" -url "$2" -key "$3" -rps "$RPS" -d "${DUR}s" -c 512 -stream \
-    -out "$OUT/$1.json" >/dev/null
-  python3 - "$OUT/$1.json" <<'PY'
+run() { # label url key [extra loadgen flags]
+  local label="$1" url="$2" key="$3"; shift 3
+  gateway/bin/loadgen -label "$label" -url "$url" -key "$key" -rps "$RPS" -d "${DUR}s" -c 512 -stream "$@" \
+    -out "$OUT/$label.json" >/dev/null
+  python3 - "$OUT/$label.json" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1])); t = d["ttft_ms"]
 print(f'{d["label"]:<10} rps={d["achieved_rps"]:7.1f} ok={d["status"].get("200",0):6d} '
@@ -37,5 +38,10 @@ PY
 run direct  http://127.0.0.1:18081/v1/chat/completions ""
 run proxy   http://127.0.0.1:18080/v1/chat/completions sk-bench-proxy
 if [[ -n "${DETECTOR_URL:-}" ]]; then
-  run guarded http://127.0.0.1:18080/v1/chat/completions sk-bench-guarded
+  # The detector is a model forward pass per unseen segment, so it sets its
+  # own, much lower, sustainable rate. Two cases: prompts the scan cache has
+  # seen (conversation history re-sent every turn) and prompts it has not.
+  RPS="${GUARDED_RPS:-4}"
+  run guarded-warm http://127.0.0.1:18080/v1/chat/completions sk-bench-guarded -attack 0 -pii 0
+  run guarded-cold http://127.0.0.1:18080/v1/chat/completions sk-bench-guarded -attack 0 -pii 0 -unique
 fi

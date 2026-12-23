@@ -54,6 +54,10 @@ verifiable.
 | Jailbreak detection (zero-shot) | precision 0.85, recall 0.66 on 262 prompts (jackhhao) | same |
 | Both checks together | precision 0.91 / recall 0.95 (safe-guard subsample); 0.88 / 0.88 (jackhhao) | same |
 | Gated tiering | skips 52–79 % of NLI calls; combined recall 0.95 → 0.85; NLI false positives 9 → 0 | same |
+| Gateway with detector on the path (CPU, gated) | +11 ms p50 on a cache hit; +74 ms p50 / +240 ms p95 on a never-seen short prompt | `scripts/bench/overhead.sh` with `DETECTOR_URL` set |
+| Detector per-check latency (CPU, short prompts) | injection ≈ 120 ms, zero-shot NLI ≈ 640 ms, PII ≈ 12 ms at p50; cache hit 1.9 ms | `docs/results/detector_eval.md` |
+| Micro-batching | 2.1× (injection) and 2.3× (NLI) throughput at 16 clients on short prompts; little gain at 512 tokens | same |
+| False positives on benign role prompts | injection 2.5 %, NLI 9.5 % of 200 | same |
 | Gateway memory on the live deployment | about 64 MB | Railway metrics |
 | Drift simulation | 0/34 benign sessions suspended; 7/12 crescendo and 8/12 poisoning sessions suspended | `docs/results/drift_sim.md` |
 | Fuzzing | about 3 million executions across three targets, no failures | `make fuzz` |
@@ -62,9 +66,15 @@ verifiable.
 
 Qualify them when you say them:
 
-- The overhead number is the **proxy core with guards off**. With the detector
-  on the path the added latency is the detector's latency, which is a model
-  forward pass and depends on hardware.
+- The sub-millisecond overhead is the **proxy core with guards off**. With the
+  detector on the path the added latency is the detector's: about 11 ms on a
+  cache hit and 74 ms at p50 on a new short prompt, on CPU with gated tiering.
+- In `always` mode on CPU a first-time scan is about 1.1 s. **The zero-shot NLI
+  check does not fit an interactive budget on CPU**; say so, and say what you
+  would do (gate it, distil it, or give it a GPU). Do not claim "zero latency
+  impact" for the synchronous checks. That claim is true only of the
+  asynchronous scorers.
+- Detector latencies were taken on a laptop that was busy with other work.
 - The benchmark is on **localhost**, so it excludes network hops.
 - The injection model is a **public fine-tune** whose training data may
   overlap these benchmarks; its recall on `deepset` is 0.37. Lead with that
@@ -165,7 +175,15 @@ the table by month.
 
 **What breaks first?**
 The detector. A CPU forward pass per uncached segment is the most expensive
-thing on the request path by two orders of magnitude.
+thing on the request path by two orders of magnitude: about 120 ms for the
+injection model against under a millisecond for the proxy itself.
+
+**Your NLI model takes 640 ms. Why is it on the request path at all?**
+By default it mostly is not. Gated tiering runs it only when the injection
+score or a heuristic is not clean, which skips 52–79 % of calls and nearly all
+benign traffic. Measured cost: combined recall on one benchmark falls from
+0.95 to 0.85. Measured benefit beyond latency: its false positives fall from 9
+to 0. A tenant that wants the recall runs `always` and needs a GPU.
 
 **How do you deploy without dropping streams?**
 Readiness fails first, a short pause lets endpoints propagate, the listener

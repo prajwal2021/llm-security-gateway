@@ -115,6 +115,7 @@ class Runtime:
     async def start(self) -> None:
         for batcher in self.batchers.values():
             batcher.start()
+        await self.cache.connect()
         await self._warm_up()
 
     async def _warm_up(self) -> None:

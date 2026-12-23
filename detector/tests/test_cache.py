@@ -5,6 +5,8 @@ import json
 import time
 from typing import Any
 
+import pytest
+
 from llmsec_detector.cache import LruCache, ResultCache, text_digest
 
 
@@ -25,6 +27,9 @@ class FakeRedis:
         self.data: dict[str, str] = {}
         self.ttl: dict[str, int] = {}
         self.mget_calls = 0
+
+    async def ping(self) -> bool:
+        return True
 
     async def mget(self, keys: list[str]) -> list[str | None]:
         self.mget_calls += 1
@@ -159,3 +164,50 @@ async def test_slow_redis_is_cut_off_by_the_timeout() -> None:
     assert await cache.get_many("v1", [text_digest("x")], always) == [(None, "miss")]
     assert time.perf_counter() - started < 0.5
     assert not cache._redis_usable()
+    await cache.close()
+
+
+async def test_breaker_closes_again_when_a_background_probe_succeeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from llmsec_detector import cache as cache_module
+
+    monkeypatch.setattr(cache_module, "_PROBE_INTERVAL_SECONDS", 0.01)
+
+    class Flaky(FakeRedis):
+        broken = True
+
+        async def ping(self) -> bool:
+            if self.broken:
+                raise ConnectionError("down")
+            return True
+
+        async def mget(self, keys: list[str]) -> list[str | None]:
+            if self.broken:
+                raise ConnectionError("down")
+            return await super().mget(keys)
+
+    fake = Flaky()
+    cache = with_fake(fake)
+    digest = text_digest("x")
+    assert await cache.get_many("v1", [digest], always) == [(None, "miss")]
+    assert not cache._redis_usable()
+
+    # While the breaker is open, requests do not touch Redis at all.
+    await cache.get_many("v1", [digest], always)
+    assert fake.mget_calls == 0
+
+    fake.broken = False
+    async with asyncio.timeout(2.0):
+        while not cache._redis_usable():
+            await asyncio.sleep(0.01)
+    fake.data[ResultCache.key("v1", digest)] = json.dumps({"score": 0.1})
+    assert await cache.get_many("v1", [digest], always) == [({"score": 0.1}, "hit_redis")]
+    await cache.close()
+
+
+async def test_connect_at_startup_reports_an_unreachable_redis_without_raising() -> None:
+    cache = make("redis://127.0.0.1:1/0")
+    await cache.connect()
+    assert not cache._redis_usable()
+    await cache.close()

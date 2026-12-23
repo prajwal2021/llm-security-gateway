@@ -86,7 +86,9 @@ Rules:
   byte offsets itself.
 - Trace context arrives in W3C `traceparent` / `tracestate` headers.
 
-Errors: `422` validation, `503` models not loaded yet, `500` otherwise. Body is
+Errors: `422` validation (including unknown PII entity names or a language
+other than `en`), `503` with `error.type` of `not_ready`, `overloaded` (the
+bounded batch queue shed the request) or `deadline_exceeded`, `500` otherwise. Body is
 `{"error": {"type": "...", "message": "..."}}`.
 
 The gateway calls this with a hard deadline (default 800 ms). On timeout or
@@ -223,7 +225,7 @@ Detector:
 `llmsec_detector_requests_total{status}`,
 `llmsec_detector_check_duration_seconds{check}`,
 `llmsec_detector_batch_size{model}`,
-`llmsec_detector_cache_total{check,result}`,
+`llmsec_detector_cache_total{check,result}` (`result` is `hit_local`, `hit_redis` or `miss`),
 `llmsec_detector_queue_wait_seconds{model}`.
 
 Workers:
