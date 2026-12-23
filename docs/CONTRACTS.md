@@ -125,16 +125,22 @@ after the response has finished (or was blocked).
     "heuristics": [],
     "secrets_masked": 0,
     "session_state": "healthy",
-    "detector_error": false
+    "detector_error": false,
+    "prompt_leak": false
   },
   "prompt": "latest user message, after redaction",
   "context": ["system prompt and tool/retrieved content, after redaction"],
   "response": "assistant text, still containing placeholders, never raw PII",
   "usage": {"prompt_tokens": 12, "completion_tokens": 40},
   "latency_ms": {"total": 512.3, "guard": 14.2, "upstream_ttfb": 180.0, "upstream_total": 490.1},
-  "attempts": [{"provider": "mock-primary", "outcome": "ok", "status": 200}]
+  "attempts": [{"provider": "mock-primary", "outcome": "ok", "status": 200}],
+  "shadow": {"decision": "block", "reason": "prompt_injection", "policy_version": "9f2c1a7b3d4e"}
 }
 ```
+
+- `shadow` is present only for tenants with a shadow policy. Consumers must
+  ignore fields they do not know (additions like this one do not bump
+  `schema_version`; removals or meaning changes do).
 
 - `event_id` is a UUIDv7 and is the idempotency key everywhere downstream.
 - `decision` is one of `allow`, `redact`, `flag`, `block`.
@@ -187,7 +193,7 @@ DDL lives in `db/clickhouse/`.
 
 DDL lives in `gateway/internal/migrate/sql/` and is embedded in the gateway
 binary, which applies it at start-up when `MIGRATE_ON_START=1`. Tables: `tenants`, `audit_log`, `audit_heads`,
-`audit_checkpoints`.
+`audit_tree_heads`, `schema_migrations`.
 
 ## 8. Metric names
 
@@ -208,7 +214,10 @@ Gateway:
 `llmsec_gateway_event_queue_depth`,
 `llmsec_gateway_audit_records_total{result}`,
 `llmsec_gateway_audit_batch_size`,
-`llmsec_gateway_active_streams`.
+`llmsec_gateway_active_streams`,
+`llmsec_gateway_shadow_decisions_total{tenant,live,shadow}`,
+`llmsec_gateway_inflight_requests{tenant}`,
+`llmsec_gateway_bulkhead_rejected_total{tenant}`.
 
 Detector:
 `llmsec_detector_requests_total{status}`,

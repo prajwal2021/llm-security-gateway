@@ -34,48 +34,151 @@ const (
 	SessionCritical = "critical"
 )
 
-// Verdict is the outcome of the input guard.
-type Verdict struct {
-	Decision       string
-	Reason         string
+// Signals are the facts the guard collected about a request. They are the
+// only input to a policy decision, which keeps "what did we observe" separate
+// from "what do we do about it": the same signals can be judged by the live
+// policy and by a candidate policy at no extra cost.
+type Signals struct {
 	InjectionScore float64
 	JailbreakScore float64
 	Heuristics     []string
-	PIICounts      map[string]int
+	PIICounts      map[string]int // entity type -> occurrences detected
 	SessionState   string
 	DetectorError  bool
-	Flags          []string // checks that fired with action=flag
-	Vault          *Vault   // non-nil when PII was redacted
+}
+
+func (s Signals) piiTotal() int {
+	n := 0
+	for _, c := range s.PIICounts {
+		n += c
+	}
+	return n
+}
+
+// Decide applies a policy to signals. It is a pure function: no I/O, no
+// mutation, same answer every time. Everything that can block a request is
+// in these few lines, which is what makes the policy engine testable as a
+// table and auditable by reading.
+//
+// Order of evaluation, most severe first: session state, detector
+// availability, injection, jailbreak, PII. The first blocking condition wins
+// and is the reported reason, so a blocked request has exactly one cause.
+func Decide(p tenant.Policy, s Signals) (decision, reason string, flags []string) {
+	if s.SessionState == SessionCritical {
+		switch p.Session.CriticalAction {
+		case tenant.ActionBlock:
+			return DecisionBlock, ReasonSessionCritical, nil
+		case tenant.ActionFlag:
+			flags = append(flags, ReasonSessionCritical)
+		}
+	}
+	if s.DetectorError {
+		// Fail closed: an attacker who can slow the detector down (a very long
+		// prompt, a flood) must not thereby switch the guard off. Fail open is
+		// available for tenants who value availability over that guarantee.
+		if p.OnDetectorError == tenant.FailClosed {
+			return DecisionBlock, ReasonDetectorDown, flags
+		}
+		return DecisionFlag, "", append(flags, ReasonDetectorDown)
+	}
+
+	// A degraded session lowers the bar. The asynchronous scorer cannot stop
+	// the request that reveals a slow attack, but it can make the next request
+	// in that session harder to get through.
+	factor := 1.0
+	if s.SessionState == SessionDegraded || s.SessionState == SessionCritical {
+		factor = p.Session.DegradedFactor
+	}
+	for _, c := range []struct {
+		policy tenant.CheckPolicy
+		score  float64
+		reason string
+	}{
+		{p.Injection, s.InjectionScore, ReasonInjection},
+		{p.Jailbreak, s.JailbreakScore, ReasonJailbreak},
+	} {
+		if c.policy.Action == tenant.ActionOff || c.score < c.policy.Threshold*factor {
+			continue
+		}
+		if c.policy.Action == tenant.ActionBlock {
+			return DecisionBlock, c.reason, flags
+		}
+		flags = append(flags, c.reason)
+	}
+
+	redact := false
+	if s.piiTotal() > 0 {
+		switch p.PII.Action {
+		case tenant.ActionBlock:
+			return DecisionBlock, ReasonPII, flags
+		case tenant.ActionFlag:
+			flags = append(flags, "pii")
+		case tenant.ActionRedact:
+			redact = true
+		}
+	}
+	switch {
+	case len(flags) > 0:
+		return DecisionFlag, "", flags
+	case redact:
+		return DecisionRedact, "", nil
+	default:
+		return DecisionAllow, "", nil
+	}
+}
+
+// ShadowVerdict is what a candidate policy would have decided.
+type ShadowVerdict struct {
+	Decision      string `json:"decision"`
+	Reason        string `json:"reason,omitempty"`
+	PolicyVersion string `json:"policy_version"`
+}
+
+// Verdict is the outcome of the input guard.
+type Verdict struct {
+	Signals
+	Decision string
+	Reason   string
+	Flags    []string       // checks that fired with action=flag
+	Vault    *Vault         // non-nil when PII was redacted
+	Shadow   *ShadowVerdict // non-nil when the tenant has a shadow policy
 }
 
 // Blocked reports whether the request must not reach an upstream.
 func (v *Verdict) Blocked() bool { return v.Decision == DecisionBlock }
 
-// Inspect runs the input guard over a request and, when policy says so,
-// rewrites the request's messages in place with PII redacted.
-//
-// Order of evaluation, most severe first: session state, detector
-// availability, injection, jailbreak, PII. The first blocking condition wins
-// and is the reported reason, so a blocked request has exactly one cause.
+// Inspect runs the input guard over a request and, when the live policy says
+// so, rewrites the request's messages in place with PII redacted.
 func Inspect(ctx context.Context, sc Scanner, t *tenant.Tenant, req *oai.ChatRequest, requestID, sessionState string) *Verdict {
 	p := t.Policy
-	v := &Verdict{Decision: DecisionAllow, SessionState: sessionState, PIICounts: map[string]int{}}
-
-	if sessionState == SessionCritical {
-		switch p.Session.CriticalAction {
-		case tenant.ActionBlock:
-			v.Decision, v.Reason = DecisionBlock, ReasonSessionCritical
-			return v
-		case tenant.ActionFlag:
-			v.Flags = append(v.Flags, ReasonSessionCritical)
+	v := &Verdict{Signals: Signals{SessionState: sessionState, PIICounts: map[string]int{}}}
+	finish := func() *Verdict {
+		v.Decision, v.Reason, v.Flags = Decide(p, v.Signals)
+		if t.Shadow != nil {
+			d, r, _ := Decide(*t.Shadow, v.Signals)
+			v.Shadow = &ShadowVerdict{Decision: d, Reason: r, PolicyVersion: t.ShadowVersion}
 		}
+		return v
 	}
 
+	// A suspended session is refused before the detector is called: it must
+	// not be able to spend shared detector capacity.
+	if sessionState == SessionCritical && p.Session.CriticalAction == tenant.ActionBlock {
+		return finish()
+	}
+
+	// The detector is asked for the union of what the live and the shadow
+	// policy need, so the shadow decision is made from real scores. Both
+	// policies see the same scanned content (the live policy's roles and PII
+	// options); a shadow policy changes how signals are judged, not how they
+	// are collected.
 	checks := requestedChecks(p)
-	segs, owners := segments(t, req)
+	if t.Shadow != nil {
+		checks = union(checks, requestedChecks(*t.Shadow))
+	}
+	segs, owners := segments(p, req)
 	if len(checks) == 0 || len(segs) == 0 {
-		v.settle()
-		return v
+		return finish()
 	}
 
 	resp, err := sc.Scan(ctx, &ScanRequest{
@@ -88,16 +191,7 @@ func Inspect(ctx context.Context, sc Scanner, t *tenant.Tenant, req *oai.ChatReq
 	})
 	if err != nil {
 		v.DetectorError = true
-		// Fail closed: an attacker who can slow the detector down (a very long
-		// prompt, a flood) must not thereby switch the guard off. Fail open is
-		// available for tenants who value availability over that guarantee.
-		if p.OnDetectorError == tenant.FailClosed {
-			v.Decision, v.Reason = DecisionBlock, ReasonDetectorDown
-			return v
-		}
-		v.Flags = append(v.Flags, ReasonDetectorDown)
-		v.settle()
-		return v
+		return finish()
 	}
 
 	heur := map[string]struct{}{}
@@ -111,115 +205,66 @@ func Inspect(ctx context.Context, sc Scanner, t *tenant.Tenant, req *oai.ChatReq
 		for _, h := range r.Heuristics {
 			heur[h] = struct{}{}
 		}
+		if r.PII != nil {
+			for _, e := range r.PII.Entities {
+				v.PIICounts[e.Type]++
+			}
+		}
 	}
 	for h := range heur {
 		v.Heuristics = append(v.Heuristics, h)
 	}
 	sort.Strings(v.Heuristics)
 
-	// A degraded session lowers the bar. The asynchronous scorer cannot stop
-	// the request that reveals a slow attack, but it can make the next request
-	// in that session harder to get through.
-	factor := 1.0
-	if sessionState == SessionDegraded || sessionState == SessionCritical {
-		factor = p.Session.DegradedFactor
+	finish()
+	// Redaction is the one decision with a side effect on the request. It is
+	// applied only when the live decision lets the request through with PII
+	// present and the live policy's action is redact.
+	if !v.Blocked() && p.PII.Action == tenant.ActionRedact && v.piiTotal() > 0 {
+		v.Vault = redact(req, resp, owners)
+		v.PIICounts = v.Vault.Counts()
 	}
-	if v.check(p.Injection, v.InjectionScore, factor, ReasonInjection) ||
-		v.check(p.Jailbreak, v.JailbreakScore, factor, ReasonJailbreak) {
-		return v
-	}
-
-	if p.PII.Action != tenant.ActionOff {
-		v.applyPII(p.PII, req, resp, owners)
-		if v.Blocked() {
-			return v
-		}
-	}
-	v.settle()
 	return v
 }
 
-// check applies one score policy. It returns true when the request is blocked.
-func (v *Verdict) check(c tenant.CheckPolicy, score, factor float64, reason string) bool {
-	if c.Action == tenant.ActionOff || score < c.Threshold*factor {
-		return false
+// redact rewrites the request's messages with PII replaced by placeholders.
+func redact(req *oai.ChatRequest, resp *ScanResponse, owners []segOwner) *Vault {
+	vault := NewVault()
+	texts := make([][]string, len(req.Messages))
+	for i := range req.Messages {
+		texts[i] = req.Messages[i].Texts()
 	}
-	if c.Action == tenant.ActionBlock {
-		v.Decision, v.Reason = DecisionBlock, reason
-		return true
+	// Pass 1: scanned segments, using the detector's spans.
+	for i, r := range resp.Results {
+		if r.PII == nil || len(r.PII.Entities) == 0 {
+			continue
+		}
+		o := owners[i]
+		texts[o.msg][o.part] = vault.Redact(texts[o.msg][o.part], r.PII.Entities)
 	}
-	v.Flags = append(v.Flags, reason)
-	return false
+	// Pass 2: every message, by literal value, so unscanned roles cannot
+	// carry the same value upstream. See Vault.ReplaceKnown.
+	for i := range req.Messages {
+		for j := range texts[i] {
+			texts[i][j] = vault.ReplaceKnown(texts[i][j])
+		}
+		req.Messages[i].SetTexts(texts[i])
+	}
+	return vault
 }
 
-func (v *Verdict) applyPII(p tenant.PIIPolicy, req *oai.ChatRequest, resp *ScanResponse, owners []segOwner) {
-	total := 0
-	for _, r := range resp.Results {
-		if r.PII != nil {
-			total += len(r.PII.Entities)
+func union(a, b []string) []string {
+	out := append([]string(nil), a...)
+	for _, x := range b {
+		found := false
+		for _, y := range out {
+			found = found || x == y
+		}
+		if !found {
+			out = append(out, x)
 		}
 	}
-	if total == 0 {
-		return
-	}
-	switch p.Action {
-	case tenant.ActionBlock:
-		for _, r := range resp.Results {
-			if r.PII != nil {
-				for _, e := range r.PII.Entities {
-					v.PIICounts[e.Type]++
-				}
-			}
-		}
-		v.Decision, v.Reason = DecisionBlock, ReasonPII
-	case tenant.ActionFlag:
-		for _, r := range resp.Results {
-			if r.PII != nil {
-				for _, e := range r.PII.Entities {
-					v.PIICounts[e.Type]++
-				}
-			}
-		}
-		v.Flags = append(v.Flags, "pii")
-	case tenant.ActionRedact:
-		vault := NewVault()
-		// Pass 1: scanned segments, using the detector's spans.
-		texts := make([][]string, len(req.Messages))
-		for i := range req.Messages {
-			texts[i] = req.Messages[i].Texts()
-		}
-		for i, r := range resp.Results {
-			if r.PII == nil || len(r.PII.Entities) == 0 {
-				continue
-			}
-			o := owners[i]
-			texts[o.msg][o.part] = vault.Redact(texts[o.msg][o.part], r.PII.Entities)
-		}
-		// Pass 2: every message, by literal value, so unscanned roles cannot
-		// carry the same value upstream. See Vault.ReplaceKnown.
-		for i := range req.Messages {
-			for j := range texts[i] {
-				texts[i][j] = vault.ReplaceKnown(texts[i][j])
-			}
-			req.Messages[i].SetTexts(texts[i])
-		}
-		for typ, n := range vault.Counts() {
-			v.PIICounts[typ] = n
-		}
-		v.Vault = vault
-	}
-}
-
-// settle picks the final non-blocking decision.
-func (v *Verdict) settle() {
-	switch {
-	case len(v.Flags) > 0:
-		v.Decision = DecisionFlag
-	case v.Vault != nil && v.Vault.Len() > 0:
-		v.Decision = DecisionRedact
-	default:
-		v.Decision = DecisionAllow
-	}
+	return out
 }
 
 func requestedChecks(p tenant.Policy) []string {
@@ -244,12 +289,12 @@ type segOwner struct{ msg, part int }
 // on earlier turns.
 const maxSegments = 64
 
-func segments(t *tenant.Tenant, req *oai.ChatRequest) ([]Segment, []segOwner) {
+func segments(p tenant.Policy, req *oai.ChatRequest) ([]Segment, []segOwner) {
 	var segs []Segment
 	var owners []segOwner
 	for i := range req.Messages {
 		m := &req.Messages[i]
-		if !t.ScansRole(m.Role) {
+		if !p.ScansRole(m.Role) {
 			continue
 		}
 		for j, text := range m.Texts() {

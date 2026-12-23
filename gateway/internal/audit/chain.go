@@ -9,7 +9,6 @@
 package audit
 
 import (
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -128,12 +127,3 @@ func (v *Verifier) Next(r *Row) error {
 
 // Head returns the last verified position.
 func (v *Verifier) Head() (int64, [32]byte) { return v.seq, v.hash }
-
-// CheckpointMAC signs a chain position with a key held outside the database.
-func CheckpointMAC(key []byte, tenantID string, seq int64, hash [32]byte) []byte {
-	m := hmac.New(sha256.New, key)
-	writeField(m, []byte(tenantID))
-	writeUint(m, uint64(seq))
-	m.Write(hash[:])
-	return m.Sum(nil)
-}

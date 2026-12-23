@@ -34,6 +34,14 @@ type Detections struct {
 	SecretsMasked  int            `json:"secrets_masked"`
 	SessionState   string         `json:"session_state"`
 	DetectorError  bool           `json:"detector_error"`
+	PromptLeak     bool           `json:"prompt_leak"`
+}
+
+// Shadow is what the tenant's candidate policy would have decided.
+type Shadow struct {
+	Decision      string `json:"decision"`
+	Reason        string `json:"reason,omitempty"`
+	PolicyVersion string `json:"policy_version"`
 }
 
 // Usage is token accounting as reported by the upstream.
@@ -71,6 +79,7 @@ type Interaction struct {
 	Usage         Usage              `json:"usage"`
 	LatencyMS     Latency            `json:"latency_ms"`
 	Attempts      []provider.Attempt `json:"attempts"`
+	Shadow        *Shadow            `json:"shadow,omitempty"`
 }
 
 // Publisher hands an event off. Publish must never block the caller.

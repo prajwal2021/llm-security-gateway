@@ -83,6 +83,19 @@ var (
 		Name: "llmsec_gateway_active_streams", Help: "SSE responses currently open.",
 	})
 
+	ShadowDecisions = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "llmsec_gateway_shadow_decisions_total",
+		Help: "Live decision against what the tenant's shadow policy would have decided.",
+	}, []string{"tenant", "live", "shadow"})
+
+	Inflight = promauto.NewGaugeVec(prometheus.GaugeOpts{
+		Name: "llmsec_gateway_inflight_requests", Help: "Requests currently being served, per tenant (bulkhead occupancy).",
+	}, []string{"tenant"})
+
+	BulkheadRejected = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "llmsec_gateway_bulkhead_rejected_total", Help: "Requests refused because the tenant was at its concurrency cap.",
+	}, []string{"tenant"})
+
 	AuthFailures = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "llmsec_gateway_auth_failures_total", Help: "Rejected authentication attempts by reason.",
 	}, []string{"reason"})

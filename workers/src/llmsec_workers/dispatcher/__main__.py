@@ -115,6 +115,12 @@ def run() -> None:
     start_admin_server(s.dispatcher_admin_port, ready=assigned.is_set)
     log.info("dispatcher started", extra={"topic": s.kafka_topic, "scorers": s.enabled_scorers})
 
+    # A heartbeat line at most every 30 s while there is traffic. Metrics are
+    # the real interface, but a log line that says "events are flowing" is
+    # what an operator checks first when a dashboard is not at hand.
+    seen = {"events": 0, "dlq": 0, "tasks": 0}
+    last_report = time.monotonic()
+
     try:
         while not stop.is_set():
             polled = consumer.consume(num_messages=s.batch_max_records, timeout=s.batch_max_wait_s)
@@ -161,6 +167,13 @@ def run() -> None:
             DISPATCHER_EVENTS.labels(result="dlq").inc(result.dead_lettered)
             DISPATCHER_BATCH_SECONDS.observe(time.perf_counter() - started)
             update_lag(consumer)
+            seen["events"] += result.ok
+            seen["dlq"] += result.dead_lettered
+            seen["tasks"] += result.tasks
+            if time.monotonic() - last_report >= 30:
+                log.info("progress", extra=dict(seen))
+                seen = dict.fromkeys(seen, 0)
+                last_report = time.monotonic()
     finally:
         # close() leaves the group cleanly so partitions are reassigned at
         # once instead of after session.timeout.ms.

@@ -24,14 +24,26 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "msg": record.getMessage(),
         }
-        out.update({k: v for k, v in record.__dict__.items() if k not in _STD})
+        extras = {k: v for k, v in record.__dict__.items() if k not in _STD}
+        # Celery attaches the task's arguments to its own "received" and
+        # "succeeded" records. For this worker the argument *is* the event,
+        # prompt and response included, so only the identifying fields of
+        # Celery's payload are kept.
+        if record.name.startswith("celery") and isinstance(extras.get("data"), dict):
+            extras["data"] = {k: extras["data"][k] for k in ("id", "name", "runtime") if k in extras["data"]}
+        out.update(extras)
         if record.exc_info:
             out["exc"] = self.formatException(record.exc_info)
         return json.dumps(out, default=str)
 
 
 def configure_logging(level: str = "INFO") -> None:
-    handler = logging.StreamHandler(sys.stdout)
+    # sys.__stdout__, not sys.stdout: a Celery worker replaces sys.stdout with a
+    # proxy that forwards writes *into the logging system*. A root handler
+    # that writes to that proxy feeds its own output back to itself; Celery's
+    # recursion guard then drops the record, and the worker runs normally
+    # while logging nothing at all.
+    handler = logging.StreamHandler(sys.__stdout__)
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
     root.handlers[:] = [handler]

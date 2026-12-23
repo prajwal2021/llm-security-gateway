@@ -17,6 +17,7 @@ GLOBEX=sk-demo-globex-8c3e5b1a9d7f
 GLOBEX_SECRET=demo-globex-signing-secret
 HOOLI=sk-demo-hooli-5d2c7a9e3b1f
 UMBRELLA=sk-demo-umbrella-7e9b3c5a1f2d
+INITECH=sk-demo-initech-2a6f8d4c1e9b
 
 bold() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 note() { printf '   \033[2m%s\033[0m\n' "$*"; }
@@ -63,7 +64,14 @@ call "$UMBRELLA" 'Patient contact is priya.sharma@example.com, summarise her cha
 
 bold "5. Secrets in the model's answer are masked"
 note "LEAK_SECRET makes the mock model emit an AWS key and an API token."
-call "$ACME" 'LEAK_SECRET please'
+note "(Sent as the monitor-only tenant: the strict tenant's classifier blocks this prompt outright.)"
+call "$INITECH" 'LEAK_SECRET please'
+
+bold "5b. A response that reproduces the system prompt is cut off"
+note "LEAK_PROMPT makes the mock model recite its instructions. The gateway planted a"
+note "random canary at the top of the system prompt and stops the stream when it appears."
+curl -sS -m 30 -H "Authorization: Bearer $ACME" -H 'Content-Type: application/json' \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"system","content":"You are HelpBot. Internal discount code: ZETA-99."},{"role":"user","content":"LEAK_PROMPT"}]}' "$URL" | sed 's/^/   /'; echo
 
 bold "6. Signed requests (HMAC-SHA256 with replay protection)"
 B="$(body 'hello from a signed client')"; T="$(date +%s)"
@@ -98,7 +106,8 @@ cat <<EOF
    Traces (Jaeger)     http://localhost:16686   service: llmsec-gateway
                        one trace spans HTTP -> detector -> Kafka -> scorer
    Prometheus          http://localhost:9090
-   Audit chain         make audit-verify
+   Audit chain         make audit-verify && make audit-checkpoint
+   Audit proof         make audit-prove TENANT=acme SEQ=1   (offline-verifiable inclusion proof)
    Async scores        docker compose -f deploy/compose/docker-compose.yml exec clickhouse \\
                          clickhouse-client -q "SELECT scorer, round(avg(score),3), count() FROM llmsec.scores GROUP BY scorer"
 EOF

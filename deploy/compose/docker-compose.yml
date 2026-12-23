@@ -39,7 +39,8 @@ services:
       # Real models on a laptop CPU are slower than the production budget of
       # 800 ms; raise the deadline for local runs rather than fail closed.
       DETECTOR_TIMEOUT: ${DETECTOR_TIMEOUT:-3s}
-      AUDIT_SIGNING_KEY: ${AUDIT_SIGNING_KEY:-dev-only-audit-signing-key}
+      # Ed25519 seed for audit tree heads (64 hex chars). This default is public: development only.
+      AUDIT_SIGNING_KEY: ${AUDIT_SIGNING_KEY:-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     volumes:

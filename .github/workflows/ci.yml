@@ -19,6 +19,20 @@ jobs:
     defaults:
       run:
         working-directory: gateway
+    # A real Postgres for the audit-chain integration test: concurrent
+    # appends under the advisory lock, the append-only trigger, proofs.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: llmsec
+          POSTGRES_PASSWORD: llmsec
+          POSTGRES_DB: llmsec_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U llmsec" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      LLMSEC_TEST_DATABASE_URL: postgres://llmsec:llmsec@localhost:5432/llmsec_test?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -31,6 +45,12 @@ jobs:
       # -race: the gateway is concurrent by nature (breaker, audit batching,
       # stream writer). A data race is a correctness bug, so it fails the build.
       - run: go test -race -count=1 ./...
+      # Short fuzzing pass on every push; the corpus grows in the build cache.
+      - name: fuzz
+        run: |
+          go test -run '^$' -fuzz '^FuzzStreamFilter$' -fuzztime 20s ./internal/guard
+          go test -run '^$' -fuzz '^FuzzVaultRedact$' -fuzztime 10s ./internal/guard
+          go test -run '^$' -fuzz '^FuzzParseChatRequest$' -fuzztime 20s ./internal/oai
       - run: go build ./cmd/...
 
   detector:
@@ -54,8 +74,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv sync --frozen
-      - run: uv run pytest -q -m "not slow"
+      - run: uv venv --python 3.12 .venv
+      - run: uv pip install --python .venv/bin/python -e '.[dev]'
+      - run: .venv/bin/ruff check src tests
+      - run: .venv/bin/mypy src
+      - run: .venv/bin/python -m pytest -q -m "not slow"
 
   manifests:
     runs-on: ubuntu-latest

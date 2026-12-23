@@ -858,7 +858,7 @@
     {
       "id": 19,
       "type": "row",
-      "title": "Upstreams and failover",
+      "title": "Policy rollout and isolation",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -869,6 +869,189 @@
     },
     {
       "id": 20,
+      "type": "timeseries",
+      "title": "Shadow policy: live vs candidate decision",
+      "description": "What a tenant's candidate policy would have decided, next to what the live policy did. live=allow shadow=block is traffic the candidate would newly block.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 33
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (live, shadow) (rate(llmsec_gateway_shadow_decisions_total{tenant=~\"$tenant\"}[$__rate_interval]))",
+          "legendFormat": "live={{live}} shadow={{shadow}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 21,
+      "type": "timeseries",
+      "title": "In-flight requests per tenant (bulkhead)",
+      "description": "Occupancy of each tenant's concurrency cap.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 33
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (tenant) (llmsec_gateway_inflight_requests{tenant=~\"$tenant\"})",
+          "legendFormat": "{{tenant}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 22,
+      "type": "timeseries",
+      "title": "Bulkhead rejections and prompt-leak detections",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 33
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (tenant) (rate(llmsec_gateway_bulkhead_rejected_total{tenant=~\"$tenant\"}[$__rate_interval]))",
+          "legendFormat": "{{tenant}} at cap",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (tenant) (rate(llmsec_gateway_detections_total{tenant=~\"$tenant\",type=\"prompt_leak\"}[$__rate_interval]))",
+          "legendFormat": "{{tenant}} prompt leak",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "id": 23,
+      "type": "row",
+      "title": "Upstreams and failover",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 41
+      }
+    },
+    {
+      "id": 24,
       "type": "state-timeline",
       "title": "Circuit breaker state",
       "description": "0 closed, 1 half-open, 2 open.",
@@ -880,7 +1063,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 33
+        "y": 42
       },
       "targets": [
         {
@@ -922,7 +1105,7 @@
       "options": {}
     },
     {
-      "id": 21,
+      "id": 25,
       "type": "timeseries",
       "title": "Upstream attempts by outcome",
       "description": "",
@@ -934,7 +1117,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 33
+        "y": 42
       },
       "targets": [
         {
@@ -976,7 +1159,7 @@
       }
     },
     {
-      "id": 22,
+      "id": 26,
       "type": "row",
       "title": "Detector",
       "collapsed": false,
@@ -984,11 +1167,11 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 41
+        "y": 50
       }
     },
     {
-      "id": 23,
+      "id": 27,
       "type": "timeseries",
       "title": "Check duration p95",
       "description": "",
@@ -1000,7 +1183,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 42
+        "y": 51
       },
       "targets": [
         {
@@ -1042,7 +1225,7 @@
       }
     },
     {
-      "id": 24,
+      "id": 28,
       "type": "timeseries",
       "title": "Batch queue wait p95",
       "description": "Time a segment waits for its micro-batch. Rising wait with flat duration means the detector needs more replicas.",
@@ -1054,7 +1237,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 42
+        "y": 51
       },
       "targets": [
         {
@@ -1096,7 +1279,7 @@
       }
     },
     {
-      "id": 25,
+      "id": 29,
       "type": "timeseries",
       "title": "Mean batch size",
       "description": "",
@@ -1108,7 +1291,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 42
+        "y": 51
       },
       "targets": [
         {
@@ -1150,7 +1333,7 @@
       }
     },
     {
-      "id": 26,
+      "id": 30,
       "type": "timeseries",
       "title": "Scan cache hit ratio",
       "description": "Conversation history is re-sent every turn; hits here are scans that did not have to run again.",
@@ -1162,7 +1345,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 42
+        "y": 51
       },
       "targets": [
         {
@@ -1204,7 +1387,7 @@
       }
     },
     {
-      "id": 27,
+      "id": 31,
       "type": "row",
       "title": "Asynchronous pipeline",
       "collapsed": false,
@@ -1212,11 +1395,11 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 50
+        "y": 59
       }
     },
     {
-      "id": 28,
+      "id": 32,
       "type": "timeseries",
       "title": "Consumer lag by partition",
       "description": "",
@@ -1228,7 +1411,7 @@
         "h": 8,
         "w": 6,
         "x": 0,
-        "y": 51
+        "y": 60
       },
       "targets": [
         {
@@ -1270,7 +1453,7 @@
       }
     },
     {
-      "id": 29,
+      "id": 33,
       "type": "timeseries",
       "title": "Dispatcher events",
       "description": "",
@@ -1282,7 +1465,7 @@
         "h": 8,
         "w": 6,
         "x": 6,
-        "y": 51
+        "y": 60
       },
       "targets": [
         {
@@ -1324,7 +1507,7 @@
       }
     },
     {
-      "id": 30,
+      "id": 34,
       "type": "timeseries",
       "title": "Scorer duration p95",
       "description": "",
@@ -1336,7 +1519,7 @@
         "h": 8,
         "w": 6,
         "x": 12,
-        "y": 51
+        "y": 60
       },
       "targets": [
         {
@@ -1378,7 +1561,7 @@
       }
     },
     {
-      "id": 31,
+      "id": 35,
       "type": "timeseries",
       "title": "Scorer tasks",
       "description": "",
@@ -1390,7 +1573,7 @@
         "h": 8,
         "w": 6,
         "x": 18,
-        "y": 51
+        "y": 60
       },
       "targets": [
         {
@@ -1432,7 +1615,7 @@
       }
     },
     {
-      "id": 32,
+      "id": 36,
       "type": "row",
       "title": "Audit and events",
       "collapsed": false,
@@ -1440,11 +1623,11 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 59
+        "y": 68
       }
     },
     {
-      "id": 33,
+      "id": 37,
       "type": "timeseries",
       "title": "Audit records",
       "description": "",
@@ -1456,7 +1639,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 60
+        "y": 69
       },
       "targets": [
         {
@@ -1498,7 +1681,7 @@
       }
     },
     {
-      "id": 34,
+      "id": 38,
       "type": "timeseries",
       "title": "Audit group-commit size",
       "description": "Records written per Postgres transaction. Grows with load: that is group commit absorbing it.",
@@ -1510,7 +1693,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 60
+        "y": 69
       },
       "targets": [
         {
@@ -1552,7 +1735,7 @@
       }
     },
     {
-      "id": 35,
+      "id": 39,
       "type": "timeseries",
       "title": "Kafka events",
       "description": "",
@@ -1564,7 +1747,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 60
+        "y": 69
       },
       "targets": [
         {

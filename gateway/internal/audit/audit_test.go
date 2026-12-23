@@ -112,22 +112,6 @@ func TestHashSurvivesMicrosecondRoundTrip(t *testing.T) {
 	}
 }
 
-func TestCheckpointMACBindsPosition(t *testing.T) {
-	rows := chain(t, "acme", 3)
-	key := []byte("k")
-	mac := CheckpointMAC(key, "acme", 3, rows[2].Hash)
-	for name, other := range map[string][]byte{
-		"other seq":    CheckpointMAC(key, "acme", 2, rows[2].Hash),
-		"other tenant": CheckpointMAC(key, "globex", 3, rows[2].Hash),
-		"other hash":   CheckpointMAC(key, "acme", 3, rows[1].Hash),
-		"other key":    CheckpointMAC([]byte("k2"), "acme", 3, rows[2].Hash),
-	} {
-		if string(mac) == string(other) {
-			t.Errorf("checkpoint MAC does not depend on: %s", name)
-		}
-	}
-}
-
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
 
 func TestWriterBuildsValidChainsUnderConcurrency(t *testing.T) {

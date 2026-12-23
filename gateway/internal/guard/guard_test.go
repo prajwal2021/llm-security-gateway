@@ -115,7 +115,7 @@ func TestStreamFilterIsFragmentationInvariant(t *testing.T) {
 			frags = append(frags, rest[:n])
 			rest = rest[n:]
 		}
-		c, r := feed(NewStreamFilter(v, true), frags)
+		c, r := feed(NewStreamFilter(v, true, ""), frags)
 		if c != wantClient || r != wantRecord {
 			t.Fatalf("trial %d: fragmentation changed the output\n got %q\nwant %q", trial, c, wantClient)
 		}
@@ -123,7 +123,7 @@ func TestStreamFilterIsFragmentationInvariant(t *testing.T) {
 }
 
 func TestStreamFilterHoldsOnlyTheLastWord(t *testing.T) {
-	f := NewStreamFilter(NewVault(), true)
+	f := NewStreamFilter(NewVault(), true, "")
 	if c, _ := f.Write("hello wor"); c != "hello " {
 		t.Fatalf("got %q: everything up to the last whitespace must be released at once", c)
 	}
@@ -133,7 +133,7 @@ func TestStreamFilterHoldsOnlyTheLastWord(t *testing.T) {
 }
 
 func TestStreamFilterBoundedHold(t *testing.T) {
-	f := NewStreamFilter(NewVault(), true)
+	f := NewStreamFilter(NewVault(), true, "")
 	long := strings.Repeat("x", maxHold+10)
 	if c, _ := f.Write(long); c != long {
 		t.Fatal("a word longer than maxHold must be released, not held forever")
@@ -141,7 +141,7 @@ func TestStreamFilterBoundedHold(t *testing.T) {
 }
 
 func TestStreamFilterPassthroughAddsNoLatency(t *testing.T) {
-	f := NewStreamFilter(nil, false)
+	f := NewStreamFilter(nil, false, "")
 	if c, _ := f.Write("par"); c != "par" {
 		t.Fatalf("with no guards enabled the fragment must pass straight through, got %q", c)
 	}
@@ -310,5 +310,81 @@ func TestInspectRedactsAcrossRoles(t *testing.T) {
 	}
 	if !strings.Contains(string(out), `"temperature":0.2`) || !strings.Contains(string(out), `"model":"upstream-model"`) {
 		t.Fatalf("unknown fields must pass through and model must be mapped: %s", out)
+	}
+}
+
+// Decide is a pure function of (policy, signals): the same signals judged by
+// two policies give two answers, and neither evaluation affects the other.
+func TestDecideIsPureAndPolicyDependent(t *testing.T) {
+	live := newTenant(t, `{"providers":["p"],"policy":{"injection":{"threshold":0.9,"action":"flag"}}}`).Policy
+	strict := newTenant(t, `{"providers":["p"],"policy":{"injection":{"threshold":0.6,"action":"block"}}}`).Policy
+	sig := Signals{InjectionScore: 0.7, SessionState: SessionHealthy, PIICounts: map[string]int{}}
+
+	for i := 0; i < 3; i++ {
+		if d, _, _ := Decide(live, sig); d != DecisionAllow {
+			t.Fatalf("live: %s", d)
+		}
+		if d, r, _ := Decide(strict, sig); d != DecisionBlock || r != ReasonInjection {
+			t.Fatalf("strict: %s %s", d, r)
+		}
+	}
+	if sig.InjectionScore != 0.7 || len(sig.PIICounts) != 0 {
+		t.Fatal("Decide mutated its input")
+	}
+}
+
+func TestShadowPolicyDoesNotRedactOrBlock(t *testing.T) {
+	// Live policy lets PII through untouched; the shadow would block it.
+	tn := newTenant(t, `{"providers":["p"],"policy":{"pii":{"action":"off"}},"shadow_policy":{"pii":{"action":"block"}}}`)
+	body := `{"model":"m","messages":[{"role":"user","content":"hello"}]}`
+	req := parse(t, body)
+	sc := &fakeScanner{fn: scores(0, 0, Entity{Type: "PERSON", Start: 0, End: 5})}
+	v := Inspect(context.Background(), sc, tn, req, "r", SessionHealthy)
+
+	if v.Decision != DecisionAllow || v.Vault != nil {
+		t.Fatalf("the shadow policy changed the live outcome: %s", v.Decision)
+	}
+	if out, _ := req.Marshal("m"); !strings.Contains(string(out), `"content":"hello"`) {
+		t.Fatalf("the shadow policy modified the request: %s", out)
+	}
+	if v.Shadow == nil || v.Shadow.Decision != DecisionBlock || v.Shadow.Reason != ReasonPII {
+		t.Fatalf("shadow verdict %+v", v.Shadow)
+	}
+	// The detector was asked for PII only because the shadow policy needs it.
+	if !strings.Contains(strings.Join(sc.last.Checks, ","), "pii") {
+		t.Fatalf("checks %v: the shadow policy's checks must be requested", sc.last.Checks)
+	}
+}
+
+func TestCanaryInjectionAndDetection(t *testing.T) {
+	req := parse(t, `{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"system","content":"Be terse."}]}`)
+	token := InjectCanary(req)
+	if !strings.HasPrefix(token, CanaryPrefix) || len(token) != len(CanaryPrefix)+16 {
+		t.Fatalf("token %q", token)
+	}
+	out, _ := req.Marshal("m")
+	if !strings.Contains(string(out), `"content":"[`+token+`]\nBe terse."`) {
+		t.Fatalf("canary must lead the system prompt: %s", out)
+	}
+	if InjectCanary(parse(t, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`)) != "" {
+		t.Fatal("no system prompt, nothing to protect: no canary")
+	}
+
+	// Detected even when the model emits it one character at a time.
+	f := NewStreamFilter(nil, false, token)
+	var client strings.Builder
+	for _, ch := range "My rules: [" + token + "] Be terse. " {
+		c, _ := f.Write(string(ch))
+		client.WriteString(c)
+	}
+	c, _ := f.Flush()
+	client.WriteString(c)
+	if !f.Leaked || strings.Contains(client.String(), token) {
+		t.Fatalf("leaked=%v out=%q", f.Leaked, client.String())
+	}
+	g := NewStreamFilter(nil, false, token)
+	g.Write("An answer that mentions llmsec-canary- but not the token. ")
+	if g.Leaked {
+		t.Fatal("the prefix alone is not the canary")
 	}
 }

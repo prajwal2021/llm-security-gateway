@@ -340,13 +340,27 @@ fsync for a batch. In async mode a record is in memory for up to 5 ms before
 it is durable. Tenants that cannot accept that window set `audit: sync` and
 the request does not proceed until the decision record has committed.
 
-*What a hash chain does not give you.* Someone with write access can rewrite
-the chain from row k to the head consistently. Two mitigations are
-implemented: a trigger that rejects UPDATE/DELETE/TRUNCATE (stops accidents
-and non-superusers), and signed checkpoints (an HMAC over a chain position
-with a key held outside the database), so a rewrite no longer matches
-checkpoints taken before it. Shipping checkpoints off-box is the remaining
-step and is described in the threat model.
+*What a hash chain does not give you, and what was added for it.*
+
+1. *Someone with write access can rewrite the chain from row k to the head
+   consistently.* A trigger rejects UPDATE/DELETE/TRUNCATE (stops accidents
+   and non-superusers). Beyond that, the log is periodically committed to by a
+   **signed tree head**: a Merkle root over the row hashes (the RFC 6962
+   construction used by Certificate Transparency) signed with Ed25519. A
+   rewrite no longer matches tree heads issued before it.
+2. *Verifying a chain means replaying all of it.* The Merkle tree gives
+   **inclusion proofs** (this record is entry i of the signed log, shown with
+   about log2 n hashes) and **consistency proofs** (the log at size n is the
+   log at size m plus appended entries). A customer can hold only tree heads
+   and check a single decision, offline, with the public key:
+   `auditctl prove -tenant acme -seq 128 | auditctl verify-proof`.
+3. *Ed25519 rather than HMAC,* so the party verifying does not hold a secret
+   that could also forge a tree head.
+
+The verifier streams rows once, recomputing the chain and the Merkle root
+together in O(log n) memory (one subtree root per set bit of the size).
+Shipping tree heads off-box to write-once storage is the remaining step and
+is described in the threat model.
 
 ### 4.12 Observability
 
@@ -363,6 +377,52 @@ step and is described in the threat model.
   user-controlled is a label.
 - **Alerts** are on symptoms, with `for:` clauses, and the audit-loss alert
   has none: one lost audit record is an event.
+
+### 4.13 Policy as a pure function, and shadow rollout
+
+The guard is split in two. Collecting **signals** (scores, PII counts,
+session state, whether the detector answered) does I/O. **Deciding** is a pure
+function `Decide(policy, signals) -> decision`: no I/O, no mutation. Everything
+that can block a request is in that one function, tested as a table.
+
+The split pays for itself in one feature: a tenant can attach a **shadow
+policy**, a candidate evaluated against the same signals on every request. It
+never affects the response; what it would have decided is recorded in the
+event, the audit record and a metric. Tightening a threshold stops being a
+guess: run the candidate in shadow for a week, read off exactly which real
+traffic it would newly block, then promote it. The cost is one extra call to
+a pure function; the detector is called once either way (with the union of
+checks both policies need).
+
+*Limit.* The shadow policy re-judges signals; it does not change how they are
+collected. A candidate that scans additional roles or PII entity types is not
+faithfully simulated.
+
+### 4.14 Canary tokens for system-prompt leakage
+
+Classifiers estimate whether a prompt is *trying* to extract the system
+prompt. A canary detects whether it *succeeded*. For tenants that enable it,
+the gateway prepends a random 64-bit token to the system prompt for that one
+request and watches the output for it. No threshold, no false positives.
+
+The token goes at the start of the prompt so that a verbatim dump reaches it
+first: in `block` mode the stream is cut before the rest has been sent. It
+rides on the same whitespace-boundary stream filter as secrets, so a token
+split across chunks is still caught. It is fresh per request, so learning one
+token gives an attacker nothing.
+
+*Limit.* A paraphrased or translated leak never reproduces the token. The
+canary complements the classifiers and bounds one specific failure; it does
+not replace them.
+
+### 4.15 Bulkheads
+
+The rate limiter bounds how fast a tenant may *start* requests. It says
+nothing about how many are open, and a streamed completion can be open for
+minutes. Each tenant therefore also has a cap on in-flight requests per
+replica. Without it, a tenant inside its rate limit can still occupy every
+detector slot and upstream connection; with it, saturation of one tenant is a
+`429` for that tenant and invisible to the others (tested).
 
 ## 5. Failure modes
 
@@ -409,6 +469,7 @@ step and is described in the threat model.
   `assistant` to `scan_roles`.
 - The Anthropic adapter covers text conversations; tool calls are not
   translated.
+- The canary catches verbatim system-prompt leaks, not paraphrases.
 - Async audit has a millisecond durability window; a retried commit whose
   first attempt actually succeeded can write a batch twice (duplicates are
   valid chain links, visible by repeated `request_id`).

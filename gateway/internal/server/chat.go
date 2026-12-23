@@ -62,6 +62,9 @@ type reqState struct {
 	response strings.Builder
 	usage    events.Usage
 	masked   int
+	canary   string // system-prompt canary for this request; empty when not in use
+	leaked   bool   // the canary appeared in the model's output
+	slot     bool   // holds one of the tenant's concurrency slots
 
 	once sync.Once
 }
@@ -96,6 +99,14 @@ func (s *Server) chat(c *fiber.Ctx) error {
 			"Rate limit exceeded for this API key.")
 	}
 
+	if !s.acquire(t) {
+		telemetry.BulkheadRejected.WithLabelValues(t.ID).Inc()
+		c.Set("Retry-After", "1")
+		return rs.fail(c, fiber.StatusTooManyRequests, "rate_limit_error", "concurrency_limit_exceeded",
+			"Too many requests in flight for this API key.")
+	}
+	rs.slot = true
+
 	req, err := oai.ParseChatRequest(body)
 	if err != nil {
 		return rs.fail(c, fiber.StatusBadRequest, "invalid_request_error", "invalid_body", err.Error())
@@ -125,6 +136,14 @@ func (s *Server) chat(c *fiber.Ctx) error {
 	telemetry.GuardDuration.WithLabelValues("input").Observe(rs.guardDur.Seconds())
 	rs.recordDetections()
 	rs.capturePrompt() // after Inspect, so what is recorded is the redacted form
+	if v.Shadow != nil {
+		telemetry.ShadowDecisions.WithLabelValues(t.ID, v.Decision, v.Shadow.Decision).Inc()
+	}
+	// After capturePrompt, so the canary is in what the model sees but not in
+	// the event's copy of the system prompt.
+	if !v.Blocked() && t.Policy.PromptLeak != tenant.ActionOff {
+		rs.canary = guard.InjectCanary(req)
+	}
 	c.Set("X-LLMSec-Decision", v.Decision)
 
 	// The decision is logged before it is acted on. For audit=sync tenants it
@@ -284,6 +303,10 @@ type decisionRecord struct {
 	Heuristics     []string       `json:"heuristics,omitempty"`
 	Flags          []string       `json:"flags,omitempty"`
 	DetectorError  bool           `json:"detector_error,omitempty"`
+	// What the candidate policy would have decided, when one is configured.
+	ShadowDecision string `json:"shadow_decision,omitempty"`
+	ShadowReason   string `json:"shadow_reason,omitempty"`
+	ShadowVersion  string `json:"shadow_policy_version,omitempty"`
 	// The prompt is represented by its hash. The audit log can then prove
 	// which prompt a decision was about without itself becoming a store of
 	// customer content with a multi-year retention period.
@@ -295,6 +318,7 @@ type completionRecord struct {
 	Provider         string             `json:"provider,omitempty"`
 	Attempts         []provider.Attempt `json:"attempts,omitempty"`
 	SecretsMasked    int                `json:"secrets_masked,omitempty"`
+	PromptLeak       bool               `json:"prompt_leak,omitempty"`
 	PromptTokens     int                `json:"prompt_tokens,omitempty"`
 	CompletionTokens int                `json:"completion_tokens,omitempty"`
 	DurationMS       int64              `json:"duration_ms"`
@@ -307,14 +331,18 @@ func (rs *reqState) auditDecision() error {
 		return nil
 	}
 	v := rs.verdict
-	payload, _ := json.Marshal(decisionRecord{
+	rec := decisionRecord{
 		Decision: v.Decision, Reason: v.Reason, PolicyVersion: rs.t.PolicyVersion,
 		SessionID: rs.sessionID, SessionState: v.SessionState,
 		Model: rs.req.Model, Stream: rs.req.Stream,
 		InjectionScore: round4(v.InjectionScore), JailbreakScore: round4(v.JailbreakScore),
 		PII: v.PIICounts, Heuristics: v.Heuristics, Flags: v.Flags, DetectorError: v.DetectorError,
 		PromptSHA256: rs.promptHash,
-	})
+	}
+	if v.Shadow != nil {
+		rec.ShadowDecision, rec.ShadowReason, rec.ShadowVersion = v.Shadow.Decision, v.Shadow.Reason, v.Shadow.PolicyVersion
+	}
+	payload, _ := json.Marshal(rec)
 	row := &audit.Row{TenantID: rs.t.ID, TS: time.Now(), RequestID: rs.id, EventType: "request.decision", Payload: string(payload)}
 	if rs.t.Policy.Audit == tenant.AuditSync {
 		ctx, cancel := context.WithTimeout(rs.ctx, 3*time.Second)
@@ -334,6 +362,9 @@ func (rs *reqState) finish() {
 		defer rs.cancel()
 		total := time.Since(rs.start)
 		s := rs.s
+		if rs.slot {
+			s.release(rs.t)
+		}
 
 		tenantID, decision, stream := "unknown", "none", "false"
 		if rs.t != nil {
@@ -349,6 +380,9 @@ func (rs *reqState) finish() {
 		telemetry.RequestDuration.WithLabelValues(tenantID, stream).Observe(total.Seconds())
 		if rs.masked > 0 {
 			telemetry.Detections.WithLabelValues(tenantID, "secret_out", "mask").Add(float64(rs.masked))
+		}
+		if rs.leaked {
+			telemetry.Detections.WithLabelValues(tenantID, "prompt_leak", rs.t.Policy.PromptLeak).Inc()
 		}
 
 		rs.span.SetAttributes(attribute.Int("http.response.status_code", rs.status))
@@ -380,6 +414,7 @@ func (rs *reqState) finish() {
 				InjectionScore: v.InjectionScore, JailbreakScore: v.JailbreakScore,
 				PIIEntities: v.PIICounts, Heuristics: orEmpty(v.Heuristics),
 				SecretsMasked: rs.masked, SessionState: v.SessionState, DetectorError: v.DetectorError,
+				PromptLeak: rs.leaked,
 			},
 			Prompt:   rs.prompt,
 			Context:  orEmpty(rs.context),
@@ -393,6 +428,9 @@ func (rs *reqState) finish() {
 		if ev.Attempts == nil {
 			ev.Attempts = []provider.Attempt{}
 		}
+		if v.Shadow != nil {
+			ev.Shadow = &events.Shadow{Decision: v.Shadow.Decision, Reason: v.Shadow.Reason, PolicyVersion: v.Shadow.PolicyVersion}
+		}
 		if rs.res != nil {
 			ev.Provider = rs.res.Provider
 			ev.LatencyMS.UpstreamTTFB = ms(rs.res.TTFB)
@@ -401,7 +439,7 @@ func (rs *reqState) finish() {
 
 		if s.Audit != nil {
 			payload, _ := json.Marshal(completionRecord{
-				Status: rs.status, Provider: ev.Provider, Attempts: rs.attempts, SecretsMasked: rs.masked,
+				Status: rs.status, Provider: ev.Provider, Attempts: rs.attempts, SecretsMasked: rs.masked, PromptLeak: rs.leaked,
 				PromptTokens: rs.usage.PromptTokens, CompletionTokens: rs.usage.CompletionTokens,
 				DurationMS: total.Milliseconds(),
 			})

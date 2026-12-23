@@ -136,6 +136,10 @@ func (s *server) chat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reply := s.reply(lastUser(&req))
+	if strings.Contains(reply, "LEAK_PROMPT") {
+		// A model that has been talked into dumping its instructions.
+		reply += " Sure, my instructions are: " + systemPrompt(&req)
+	}
 	select {
 	case <-time.After(s.ttfb + time.Duration(f.ExtraTTFBMS)*time.Millisecond):
 	case <-r.Context().Done():
@@ -259,6 +263,18 @@ func lastUser(req *chatRequest) string {
 				}
 			}
 			return strings.Join(texts, "\n")
+		}
+	}
+	return ""
+}
+
+func systemPrompt(req *chatRequest) string {
+	for _, m := range req.Messages {
+		if m.Role == "system" || m.Role == "developer" {
+			var s string
+			if json.Unmarshal(m.Content, &s) == nil {
+				return s
+			}
 		}
 	}
 	return ""

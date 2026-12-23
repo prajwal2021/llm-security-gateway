@@ -4,7 +4,7 @@ DB_URL  := postgres://llmsec:llmsec@postgres:5432/llmsec?sslmode=disable
 
 .DEFAULT_GOAL := help
 .PHONY: help test test-go test-detector test-workers lint up up-stub down logs ps demo \
-        bench eval drift-sim audit-verify audit-checkpoint dashboard k8s-render
+        bench eval drift-sim audit-verify audit-checkpoint audit-prove fuzz dashboard k8s-render
 
 help: ## Show this help
 	@awk 'BEGIN{FS=":.*## "} /^[a-zA-Z0-9_-]+:.*## /{printf "  \033[36m%-18s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -58,8 +58,17 @@ drift-sim: ## 20-turn session drift simulation
 audit-verify: ## Verify every tenant's audit chain
 	$(COMPOSE) exec -e DATABASE_URL=$(DB_URL) gateway /usr/local/bin/auditctl verify
 
-audit-checkpoint: ## Sign the current head of every audit chain
+audit-checkpoint: ## Sign a Merkle tree head over every audit chain
 	$(COMPOSE) exec -e DATABASE_URL=$(DB_URL) gateway /usr/local/bin/auditctl checkpoint
+
+audit-prove: ## Prove one record is in the signed log: make audit-prove TENANT=acme SEQ=1
+	$(COMPOSE) exec -T -e DATABASE_URL=$(DB_URL) gateway /usr/local/bin/auditctl prove -tenant $(TENANT) -seq $(SEQ) \
+		| $(COMPOSE) exec -T gateway /usr/local/bin/auditctl verify-proof
+
+fuzz: ## Fuzz the stream filter, PII vault and request parser (60 s)
+	cd gateway && go test -run '^$$' -fuzz '^FuzzStreamFilter$$' -fuzztime 25s ./internal/guard
+	cd gateway && go test -run '^$$' -fuzz '^FuzzVaultRedact$$' -fuzztime 10s ./internal/guard
+	cd gateway && go test -run '^$$' -fuzz '^FuzzParseChatRequest$$' -fuzztime 25s ./internal/oai
 
 # --- misc --------------------------------------------------------------------
 dashboard: ## Regenerate the Grafana dashboard JSON

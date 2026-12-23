@@ -24,6 +24,7 @@ import (
 	"github.com/llm-security-gateway/gateway/internal/provider"
 	"github.com/llm-security-gateway/gateway/internal/ratelimit"
 	"github.com/llm-security-gateway/gateway/internal/session"
+	"github.com/llm-security-gateway/gateway/internal/telemetry"
 	"github.com/llm-security-gateway/gateway/internal/tenant"
 )
 
@@ -49,10 +50,38 @@ type Deps struct {
 // Server owns the Fiber app and the admin listener.
 type Server struct {
 	Deps
-	app     *fiber.App
-	admin   *http.Server
-	ready   atomic.Bool
-	streams sync.WaitGroup // open SSE responses, for graceful shutdown
+	app      *fiber.App
+	admin    *http.Server
+	ready    atomic.Bool
+	streams  sync.WaitGroup // open SSE responses, for graceful shutdown
+	inflight sync.Map       // tenant id -> *atomic.Int64 (bulkhead occupancy)
+}
+
+// acquire takes one of the tenant's concurrency slots. It reports false when
+// the tenant is at its cap.
+//
+// This is a bulkhead. The rate limiter bounds how fast a tenant may *start*
+// requests; it says nothing about how many are open at once, and a streamed
+// completion can stay open for minutes. Without a cap on concurrency, one
+// tenant inside its rate limit can still occupy every detector slot and
+// upstream connection. The counter is per replica: the goal is to protect
+// this process's shared resources, which a local count does exactly.
+func (s *Server) acquire(t *tenant.Tenant) bool {
+	v, _ := s.inflight.LoadOrStore(t.ID, new(atomic.Int64))
+	ctr := v.(*atomic.Int64)
+	if ctr.Add(1) > int64(t.MaxConcurrency) {
+		ctr.Add(-1)
+		return false
+	}
+	telemetry.Inflight.WithLabelValues(t.ID).Inc()
+	return true
+}
+
+func (s *Server) release(t *tenant.Tenant) {
+	if v, ok := s.inflight.Load(t.ID); ok {
+		v.(*atomic.Int64).Add(-1)
+		telemetry.Inflight.WithLabelValues(t.ID).Dec()
+	}
 }
 
 // New wires routes.

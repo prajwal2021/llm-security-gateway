@@ -63,6 +63,8 @@ type Policy struct {
 	Session         SessionPolicy `json:"session"`
 	ScanRoles       []string      `json:"scan_roles"` // message roles sent to the detector
 	Audit           string        `json:"audit"`      // async | sync
+	// PromptLeak controls the system-prompt canary: off | mask | block.
+	PromptLeak string `json:"prompt_leak"`
 }
 
 // RateLimit is a token bucket: RPS refill, Burst capacity.
@@ -77,6 +79,14 @@ type Config struct {
 	Providers []string          `json:"providers"` // failover order
 	ModelMap  map[string]string `json:"model_map"` // optional per-tenant model aliases
 	Policy    Policy            `json:"policy"`
+	// ShadowPolicy, when present, is a candidate policy evaluated alongside the
+	// live one on every request. It never affects the response; what it would
+	// have decided is recorded, so a stricter policy can be judged on real
+	// traffic before it is enforced.
+	ShadowPolicy json.RawMessage `json:"shadow_policy,omitempty"`
+	// MaxConcurrency bounds this tenant's in-flight requests per gateway
+	// replica (bulkhead). 0 means the default.
+	MaxConcurrency int `json:"max_concurrency"`
 }
 
 // Tenant is an authenticated caller.
@@ -87,6 +97,9 @@ type Tenant struct {
 	HMACSecret string // empty = request signing not required
 	Config
 	PolicyVersion string // short hash of the effective policy, recorded in the audit log
+
+	Shadow        *Policy // decoded ShadowPolicy; nil when none is configured
+	ShadowVersion string
 }
 
 // DefaultPolicy is applied underneath whatever a tenant specifies.
@@ -100,6 +113,7 @@ func DefaultPolicy() Policy {
 		Session:         SessionPolicy{DegradedFactor: 0.75, CriticalAction: ActionBlock},
 		ScanRoles:       []string{"user", "tool"},
 		Audit:           AuditAsync,
+		PromptLeak:      ActionOff,
 	}
 }
 
@@ -113,13 +127,38 @@ func (t *Tenant) Finalize(rawConfig []byte) error {
 			return fmt.Errorf("tenant %s: config: %w", t.ID, err)
 		}
 	}
+	if t.MaxConcurrency == 0 {
+		t.MaxConcurrency = DefaultMaxConcurrency
+	}
 	if err := t.validate(); err != nil {
 		return fmt.Errorf("tenant %s: %w", t.ID, err)
 	}
-	b, _ := json.Marshal(t.Policy) // struct field order is fixed, so this is canonical
-	sum := sha256.Sum256(b)
-	t.PolicyVersion = hex.EncodeToString(sum[:6])
+	t.PolicyVersion = policyVersion(t.Policy)
+
+	if len(t.ShadowPolicy) > 0 {
+		// The shadow policy is an overlay on the live one: it lists only what
+		// the candidate changes.
+		shadow := t.Policy
+		shadow.ScanRoles = append([]string(nil), t.Policy.ScanRoles...)
+		if err := json.Unmarshal(t.ShadowPolicy, &shadow); err != nil {
+			return fmt.Errorf("tenant %s: shadow_policy: %w", t.ID, err)
+		}
+		if err := validatePolicy(shadow); err != nil {
+			return fmt.Errorf("tenant %s: shadow_policy: %w", t.ID, err)
+		}
+		t.Shadow, t.ShadowVersion = &shadow, policyVersion(shadow)
+	}
 	return nil
+}
+
+// DefaultMaxConcurrency is the per-replica in-flight request cap for a tenant
+// that does not set one.
+const DefaultMaxConcurrency = 256
+
+func policyVersion(p Policy) string {
+	b, _ := json.Marshal(p) // struct field order is fixed, so this is canonical
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:6])
 }
 
 func (t *Tenant) validate() error {
@@ -132,7 +171,13 @@ func (t *Tenant) validate() error {
 	if t.RateLimit.RPS <= 0 || t.RateLimit.Burst <= 0 {
 		return errors.New("rate_limit.rps and rate_limit.burst must be positive")
 	}
-	p := t.Policy
+	if t.MaxConcurrency < 0 {
+		return errors.New("max_concurrency must not be negative")
+	}
+	return validatePolicy(t.Policy)
+}
+
+func validatePolicy(p Policy) error {
 	for name, c := range map[string]CheckPolicy{"injection": p.Injection, "jailbreak": p.Jailbreak} {
 		if !oneOf(c.Action, ActionBlock, ActionFlag, ActionOff) {
 			return fmt.Errorf("policy.%s.action %q is invalid", name, c.Action)
@@ -159,6 +204,9 @@ func (t *Tenant) validate() error {
 	if !oneOf(p.Audit, AuditAsync, AuditSync) {
 		return fmt.Errorf("policy.audit %q is invalid", p.Audit)
 	}
+	if !oneOf(p.PromptLeak, ActionOff, ActionMask, ActionBlock) {
+		return fmt.Errorf("policy.prompt_leak %q is invalid", p.PromptLeak)
+	}
 	return nil
 }
 
@@ -172,8 +220,8 @@ func oneOf(v string, allowed ...string) bool {
 }
 
 // ScansRole reports whether messages with this role go to the detector.
-func (t *Tenant) ScansRole(role string) bool {
-	for _, r := range t.Policy.ScanRoles {
+func (p Policy) ScansRole(role string) bool {
+	for _, r := range p.ScanRoles {
 		if r == role {
 			return true
 		}

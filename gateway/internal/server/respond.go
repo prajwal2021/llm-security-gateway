@@ -21,13 +21,17 @@ import (
 	"github.com/llm-security-gateway/gateway/internal/tenant"
 )
 
+// ReasonPromptLeak is the error code for a response withheld because the
+// system-prompt canary appeared in it.
+const ReasonPromptLeak = "system_prompt_leak"
+
 // filterFor builds the output filter a request's policy calls for.
 func (rs *reqState) filterFor() *guard.StreamFilter {
 	var vault *guard.Vault
 	if rs.verdict.Vault != nil && rs.t.Policy.PII.Rehydrate {
 		vault = rs.verdict.Vault
 	}
-	return guard.NewStreamFilter(vault, rs.t.Policy.SecretsOut == tenant.ActionMask)
+	return guard.NewStreamFilter(vault, rs.t.Policy.SecretsOut == tenant.ActionMask, rs.canary)
 }
 
 // record appends response text for the event, bounded so a very long
@@ -58,6 +62,11 @@ func (s *Server) respondBuffered(c *fiber.Ctx, rs *reqState, uspan trace.Span) e
 		if err != nil {
 			// A 200 the gateway cannot parse is a response it cannot guard.
 			return rs.fail(c, fiber.StatusBadGateway, "server_error", "upstream_bad_response", "The upstream returned an unreadable response.")
+		}
+		if rs.leaked && rs.t.Policy.PromptLeak == tenant.ActionBlock {
+			rs.response.Reset() // the withheld answer is not recorded either
+			return rs.fail(c, fiber.StatusBadRequest, "invalid_request_error", ReasonPromptLeak,
+				"The response was withheld because it reproduced the system prompt.")
 		}
 	}
 	if ra := res.Header.Get("Retry-After"); ra != "" {
@@ -98,6 +107,7 @@ func (rs *reqState) filterCompletion(raw []byte) ([]byte, error) {
 		choices[i]["message"], _ = json.Marshal(msg)
 	}
 	rs.masked = filter.Masked
+	rs.leaked = filter.Leaked
 	doc["choices"], _ = json.Marshal(choices)
 	rs.readUsage(doc["usage"])
 	return json.Marshal(doc)
@@ -151,7 +161,7 @@ func (s *Server) respondStream(c *fiber.Ctx, rs *reqState, uspan trace.Span) err
 		st := &streamState{rs: rs, filters: map[int]*guard.StreamFilter{}}
 		sc := bufio.NewScanner(res.Body)
 		sc.Buffer(make([]byte, 64<<10), 4<<20)
-		done, clientGone := false, false
+		done, clientGone, leakCut := false, false, false
 
 		emit := func(data []byte) bool {
 			_, _ = w.WriteString("data: ")
@@ -185,6 +195,16 @@ func (s *Server) respondStream(c *fiber.Ctx, rs *reqState, uspan trace.Span) err
 			if err != nil {
 				continue // not a chunk the gateway understands: drop rather than pass unfiltered
 			}
+			if st.leaked() {
+				rs.leaked = true
+				if rs.t.Policy.PromptLeak == tenant.ActionBlock {
+					// The canary sits at the top of the system prompt, so the
+					// chunk that contains it is the start of the leak. Nothing
+					// from this chunk on is sent.
+					leakCut = true
+					break loop
+				}
+			}
 			if out != nil && !emit(out) {
 				break loop
 			}
@@ -192,6 +212,12 @@ func (s *Server) respondStream(c *fiber.Ctx, rs *reqState, uspan trace.Span) err
 		rs.masked = st.masked()
 
 		switch {
+		case leakCut:
+			uspan.AddEvent("system_prompt_leak_blocked")
+			b, _ := json.Marshal(oai.ErrorBody{Error: oai.ErrorDetail{
+				Message: "The response was cut off because it reproduced the system prompt.",
+				Type:    "invalid_request_error", Code: ReasonPromptLeak}})
+			emit(b)
 		case done:
 			// Read the upstream body to EOF before closing it. net/http only
 			// returns a connection to the pool if its body was fully consumed;
@@ -238,6 +264,15 @@ func (st *streamState) filter(index int) *guard.StreamFilter {
 		st.filters[index] = f
 	}
 	return f
+}
+
+func (st *streamState) leaked() bool {
+	for _, f := range st.filters {
+		if f.Leaked {
+			return true
+		}
+	}
+	return false
 }
 
 func (st *streamState) masked() int {

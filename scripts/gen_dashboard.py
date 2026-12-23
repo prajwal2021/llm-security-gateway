@@ -87,6 +87,14 @@ add("timeseries", "Session states (from drift scorer)", [(f"sum by (state) (rate
 add("timeseries", "Async score distribution p95", [(q("llmsec_scorer_score", 0.95, by="scorer"), "{{scorer}}")], 16, 8, unit="none")
 end_row()
 
+row("Policy rollout and isolation")
+add("timeseries", "Shadow policy: live vs candidate decision", [(f"sum by (live, shadow) (rate(llmsec_gateway_shadow_decisions_total{{{T}}}[$__rate_interval]))", "live={{live}} shadow={{shadow}}")], 0, 8, unit="reqps", stack=True,
+    desc="What a tenant's candidate policy would have decided, next to what the live policy did. live=allow shadow=block is traffic the candidate would newly block.")
+add("timeseries", "In-flight requests per tenant (bulkhead)", [(f"sum by (tenant) (llmsec_gateway_inflight_requests{{{T}}})", "{{tenant}}")], 8, 8,
+    desc="Occupancy of each tenant's concurrency cap.")
+add("timeseries", "Bulkhead rejections and prompt-leak detections", [(f"sum by (tenant) (rate(llmsec_gateway_bulkhead_rejected_total{{{T}}}[$__rate_interval]))", "{{tenant}} at cap"), (f'sum by (tenant) (rate(llmsec_gateway_detections_total{{{T},type="prompt_leak"}}[$__rate_interval]))', "{{tenant}} prompt leak")], 16, 8, unit="ops")
+end_row()
+
 row("Upstreams and failover")
 add("state-timeline", "Circuit breaker state", [(f"max by (tenant, provider) (llmsec_gateway_breaker_state{{{T}}})", "{{tenant}} → {{provider}}")], 0, 12,
     desc="0 closed, 1 half-open, 2 open.")

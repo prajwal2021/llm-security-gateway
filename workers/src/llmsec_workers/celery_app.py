@@ -40,6 +40,10 @@ app.conf.update(
     task_default_queue=_s.celery_queue,
     task_serializer="json",
     accept_content=["json"],
+    # The worker configures logging itself (JSON, see logs.py). Celery must not
+    # replace the root logger or redirect stdout/stderr into it.
+    worker_hijack_root_logger=False,
+    worker_redirect_stdouts=False,
     task_acks_late=True,
     task_reject_on_worker_lost=True,
     # Scores live in ClickHouse; a result backend would only store None.
@@ -52,12 +56,20 @@ app.conf.update(
     # duplicate execution of tasks that are merely slow.
     broker_transport_options={"visibility_timeout": 600},
     broker_connection_retry_on_startup=True,
-    worker_hijack_root_logger=False,
 )
 
 
 @worker_ready.connect
 def _on_ready(**_: Any) -> None:
+    # LLMSEC_DEBUG_STACKS=<seconds>: dump every thread's stack to stderr on
+    # that interval. For diagnosing a hung worker on a platform where you
+    # cannot attach a debugger; off by default.
+    import faulthandler
+    import os
+    import sys
+
+    if (every := int(os.environ.get("LLMSEC_DEBUG_STACKS", "0"))) > 0:
+        faulthandler.dump_traceback_later(every, repeat=True, file=sys.__stderr__)
     from .logs import configure_logging
     from .metrics import start_admin_server
     from .tasks import get_runtime, warm_up

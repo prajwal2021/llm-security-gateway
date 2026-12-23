@@ -1,6 +1,9 @@
 package guard
 
-import "regexp"
+import (
+	"regexp"
+	"strings"
+)
 
 // secretPatterns match credentials that should never leave in a model
 // response. Every pattern is whitespace-free by construction: that is the
@@ -53,22 +56,26 @@ const maxHold = 512
 type StreamFilter struct {
 	vault       *Vault
 	maskSecrets bool
+	canary      string
 	pending     []byte
 
 	// Masked counts secrets masked so far.
 	Masked int
+	// Leaked is set once the system-prompt canary has been seen in the output.
+	Leaked bool
 }
 
-// NewStreamFilter builds a filter. vault may be nil (no rehydration).
-func NewStreamFilter(vault *Vault, maskSecrets bool) *StreamFilter {
-	return &StreamFilter{vault: vault, maskSecrets: maskSecrets}
+// NewStreamFilter builds a filter. vault may be nil (no rehydration); canary
+// may be empty (no system-prompt leak detection).
+func NewStreamFilter(vault *Vault, maskSecrets bool, canary string) *StreamFilter {
+	return &StreamFilter{vault: vault, maskSecrets: maskSecrets, canary: canary}
 }
 
 // Write feeds a fragment. It returns the text that is now safe to send to the
 // client, and the same text as it should be recorded (secrets masked, PII
 // still as placeholders). Either may be empty.
 func (f *StreamFilter) Write(fragment string) (client, record string) {
-	if f.vault == nil && !f.maskSecrets {
+	if f.vault == nil && !f.maskSecrets && f.canary == "" {
 		return fragment, fragment // nothing to guard: add no latency at all
 	}
 	f.pending = append(f.pending, fragment...)
@@ -95,6 +102,10 @@ func (f *StreamFilter) Flush() (client, record string) {
 }
 
 func (f *StreamFilter) apply(text string) (client, record string) {
+	if f.canary != "" && strings.Contains(text, f.canary) {
+		f.Leaked = true
+		text = strings.ReplaceAll(text, f.canary, "[[REDACTED:system_prompt_canary]]")
+	}
 	if f.maskSecrets {
 		var n int
 		text, n = MaskSecrets(text)
@@ -122,7 +133,7 @@ func lastWhitespace(b []byte) int {
 
 // FilterAll runs a complete (non-streamed) text through the same guards.
 func FilterAll(vault *Vault, maskSecrets bool, text string) (client, record string, masked int) {
-	f := NewStreamFilter(vault, maskSecrets)
+	f := NewStreamFilter(vault, maskSecrets, "")
 	f.pending = []byte(text)
 	client, record = f.Flush()
 	return client, record, f.Masked

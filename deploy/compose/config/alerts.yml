@@ -54,6 +54,70 @@ groups:
         annotations:
           summary: "Interaction events are not reaching Kafka; asynchronous scoring has gaps"
 
+  # Availability SLO: 99.9% of requests that pass the guard are served
+  # (i.e. do not end in a gateway-attributable 5xx). Multi-window,
+  # multi-burn-rate alerting: page only when the error budget is burning fast
+  # enough to matter AND is still burning now. A short spike that has already
+  # stopped does not page; a slow leak is caught by the long window.
+  #   14.4x burn over 1h  = 2% of a 30-day budget gone in an hour  -> page
+  #   6x    burn over 6h  = 5% of the budget gone in six hours     -> ticket
+  - name: llmsec-slo
+    rules:
+      - record: llmsec:gateway_error_ratio:rate5m
+        expr: sum(rate(llmsec_gateway_requests_total{status=~"5..",decision!="block"}[5m])) / clamp_min(sum(rate(llmsec_gateway_requests_total{decision!="none"}[5m])), 1e-9)
+      - record: llmsec:gateway_error_ratio:rate1h
+        expr: sum(rate(llmsec_gateway_requests_total{status=~"5..",decision!="block"}[1h])) / clamp_min(sum(rate(llmsec_gateway_requests_total{decision!="none"}[1h])), 1e-9)
+      - record: llmsec:gateway_error_ratio:rate30m
+        expr: sum(rate(llmsec_gateway_requests_total{status=~"5..",decision!="block"}[30m])) / clamp_min(sum(rate(llmsec_gateway_requests_total{decision!="none"}[30m])), 1e-9)
+      - record: llmsec:gateway_error_ratio:rate6h
+        expr: sum(rate(llmsec_gateway_requests_total{status=~"5..",decision!="block"}[6h])) / clamp_min(sum(rate(llmsec_gateway_requests_total{decision!="none"}[6h])), 1e-9)
+
+      - alert: AvailabilityBudgetFastBurn
+        expr: llmsec:gateway_error_ratio:rate1h > (14.4 * 0.001) and llmsec:gateway_error_ratio:rate5m > (14.4 * 0.001)
+        labels: {severity: page}
+        annotations:
+          summary: "Availability error budget burning at more than 14x (1h and 5m windows)"
+      - alert: AvailabilityBudgetSlowBurn
+        expr: llmsec:gateway_error_ratio:rate6h > (6 * 0.001) and llmsec:gateway_error_ratio:rate30m > (6 * 0.001)
+        labels: {severity: ticket}
+        annotations:
+          summary: "Availability error budget burning at more than 6x (6h and 30m windows)"
+
+      # Latency SLO: the gateway itself adds under 50 ms for 99% of requests
+      # (with the detector on the path). Measured on gateway_overhead, not on
+      # end-to-end latency, which is dominated by the model and not ours to promise.
+      - alert: OverheadSLOBurn
+        expr: |
+          (1 - sum(rate(llmsec_gateway_overhead_seconds_bucket{le="0.05"}[1h])) / clamp_min(sum(rate(llmsec_gateway_overhead_seconds_count[1h])), 1e-9)) > (14.4 * 0.01)
+          and
+          (1 - sum(rate(llmsec_gateway_overhead_seconds_bucket{le="0.05"}[5m])) / clamp_min(sum(rate(llmsec_gateway_overhead_seconds_count[5m])), 1e-9)) > (14.4 * 0.01)
+        labels: {severity: page}
+        annotations:
+          summary: "More than 14x the allowed share of requests exceed 50 ms of gateway overhead"
+
+  - name: llmsec-security
+    rules:
+      - alert: SystemPromptLeak
+        expr: sum by (tenant) (increase(llmsec_gateway_detections_total{type="prompt_leak"}[5m])) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "A model response reproduced {{ $labels.tenant }}'s system prompt (canary seen in output)"
+          description: "Deterministic signal: the per-request canary token appeared in the output."
+      - alert: ShadowPolicyWouldBlockMore
+        expr: |
+          sum by (tenant) (rate(llmsec_gateway_shadow_decisions_total{shadow="block",live!="block"}[1h]))
+            / clamp_min(sum by (tenant) (rate(llmsec_gateway_shadow_decisions_total[1h])), 1e-9) > 0.05
+        for: 1h
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $labels.tenant }}'s shadow policy would block over 5% of traffic the live policy allows: review before promoting it"
+      - alert: TenantAtConcurrencyCap
+        expr: sum by (tenant) (rate(llmsec_gateway_bulkhead_rejected_total[5m])) > 0
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $labels.tenant }} is being refused at its concurrency cap"
+
   - name: llmsec-pipeline
     rules:
       - alert: ScoringLagHigh
