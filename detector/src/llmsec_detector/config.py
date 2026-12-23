@@ -52,9 +52,6 @@ class Settings:
     jailbreak_gate: float
     jailbreak_max_tokens: int
 
-    normalize: bool
-    fusion: bool
-
     batch_max_size: int
     batch_max_wait_ms: float
     batch_max_tokens: int
@@ -100,14 +97,6 @@ class Settings:
                 raise ConfigError(f"{name}={value} must be >= {minimum}")
             return value
 
-        def switch(name: str, default: bool) -> bool:
-            raw = s(name, "on" if default else "off").lower()
-            if raw in {"on", "1", "true", "yes"}:
-                return True
-            if raw in {"off", "0", "false", "no"}:
-                return False
-            raise ConfigError(f"{name}={raw!r} must be on or off")
-
         def choice[T: str](name: str, default: T, allowed: tuple[T, ...]) -> T:
             raw = s(name, default).lower()
             for option in allowed:
@@ -129,8 +118,6 @@ class Settings:
             jailbreak_tiering=choice("JAILBREAK_TIERING", "always", ("always", "gated")),
             jailbreak_gate=f("JAILBREAK_GATE", 0.05),
             jailbreak_max_tokens=i("JAILBREAK_MAX_TOKENS", 256, minimum=16),
-            normalize=switch("NORMALIZE", True),
-            fusion=switch("FUSION", False),
             batch_max_size=i("BATCH_MAX_SIZE", 16),
             batch_max_wait_ms=f("BATCH_MAX_WAIT_MS", 5.0),
             batch_max_tokens=i("BATCH_MAX_TOKENS", 2048, minimum=16),

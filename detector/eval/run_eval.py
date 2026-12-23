@@ -163,17 +163,7 @@ def make_runtime(device: str, **overrides: str):
     from llmsec_detector.config import Settings
     from llmsec_detector.runtime import Runtime, load_engines
 
-    # NORMALIZE and FUSION are off: this report measures the two models on the
-    # text as received. Normalisation and fusion have their own evaluations
-    # (eval/robustness.py, eval/train_fusion.py).
-    env = {
-        "DETECTOR_DEVICE": device,
-        "CACHE_LRU_SIZE": "0",
-        "LOG_LEVEL": "WARNING",
-        "NORMALIZE": "off",
-        "FUSION": "off",
-        **overrides,
-    }
+    env = {"DETECTOR_DEVICE": device, "CACHE_LRU_SIZE": "0", "LOG_LEVEL": "WARNING", **overrides}
     settings = Settings.from_env(env)
     return settings, Runtime(settings, load_engines(settings))
 

@@ -22,21 +22,18 @@ from opentelemetry import trace
 from . import metrics
 from .cache import LruCache, ResultCache, Source, text_digest
 from .config import Settings
-from .fusion import FusionModel, feature_values, text_features
-from .heuristics import HEURISTIC_NAMES, run_heuristics
-from .normalize import NORMALIZER_VERSION, normalize
+from .heuristics import run_heuristics
 from .pii import PiiAnalyzer, Span
 from .schemas import (
     InjectionResult,
     JailbreakResult,
     PiiEntity,
     PiiResult,
-    RiskResult,
     ScanRequest,
     ScanResponse,
     SegmentResult,
 )
-from .scorers import InjectionScore, InjectionScorer, JailbreakScore, JailbreakScorer
+from .scorers import InjectionScorer, JailbreakScorer
 
 log = logging.getLogger(__name__)
 tracer = trace.get_tracer("llmsec_detector")
@@ -83,51 +80,9 @@ def _valid_jailbreak(value: Any) -> bool:
     )
 
 
-@dataclass(frozen=True, slots=True)
-class _Fingerprint:
-    digest: str
-    heuristics: list[str]
-    # The normal form, when normalisation is on and it differs from the text.
-    view: str | None
-    # Structural features of the text for the fusion model, when it is on.
-    features: dict[str, float] | None
-
-
-def _max_injection(raw: InjectionScore, normal: InjectionScore) -> InjectionScore:
-    # `chunks` counts the windows that were scored, so it covers both forms.
-    return InjectionScore(max(raw.score, normal.score), raw.chunks + normal.chunks)
-
-
-def _max_jailbreak(raw: JailbreakScore, normal: JailbreakScore) -> JailbreakScore:
-    return normal if normal.score > raw.score else raw
-
-
-def _fingerprint_texts(
-    texts: list[str], normalise: bool, featurise: bool = False
-) -> list[_Fingerprint]:
-    """Digest, normal form and heuristics per text; runs on the prep pool."""
-    out: list[_Fingerprint] = []
-    for text in texts:
-        names = run_heuristics(text)
-        view: str | None = None
-        if normalise:
-            normal = normalize(text)
-            # A text made only of invisible characters normalises to nothing;
-            # there is then no second thing to score.
-            if normal.text != text and normal.text.strip():
-                view = normal.text
-                # The regexes run on both forms: `delimiter_smuggling` needs
-                # the zero-width characters that the normal form no longer
-                # has, and "ignore previous instructions" spelled with
-                # look-alike letters only matches once they are folded.
-                seen = set(names)
-                on_view = [name for name in run_heuristics(view) if name not in seen]
-                if on_view:
-                    names = [name for name in HEURISTIC_NAMES if name in seen.union(on_view)]
-            names.extend(normal.signals)
-        features = text_features(text) if featurise else None
-        out.append(_Fingerprint(text_digest(text), names, view, features))
-    return out
+def _fingerprint_texts(texts: list[str]) -> list[tuple[str, list[str]]]:
+    """Digest and heuristics per text; runs on the prep pool."""
+    return [(text_digest(text), run_heuristics(text)) for text in texts]
 
 
 def _count_cache(check: str, source: Source) -> None:
@@ -154,20 +109,6 @@ class Scanner:
         self._pii_pool = pii_pool
         self._pii_cache: LruCache[list[Span]] = LruCache(_PII_LRU_SIZE)
         self.model_names = {"injection": injection.engine.name, "jailbreak": jailbreak.engine.name}
-        # A cached entry is the score of a *segment*: with normalisation on it
-        # is the max over the text and its normal form, so it must not share a
-        # key with the score of the text alone. The normaliser's version is
-        # part of the key for the same reason the model revision is.
-        # Loaded at construction: a missing or malformed artifact with
-        # FUSION=on stops the process at boot, like any other bad setting.
-        self.fusion = FusionModel.load() if settings.fusion else None
-        # A fused stub score is still a stub score, and is named as one.
-        self._fusion_name = (
-            ("stub/" if settings.stub else "") + self.fusion.name if self.fusion else ""
-        )
-        suffix = f"+{NORMALIZER_VERSION}" if settings.normalize else ""
-        self._injection_version = injection.version + suffix
-        self._jailbreak_version = jailbreak.version + suffix
 
     async def scan(self, request: ScanRequest) -> ScanResponse:
         started = time.perf_counter()
@@ -186,19 +127,9 @@ class Scanner:
         # cheap; SHA-256 and the regexes then run once per unique text, off
         # the event loop.
         unique_texts = list(dict.fromkeys(segment.text for segment in request.segments))
-        fingerprints = await loop.run_in_executor(
-            self._prep,
-            _fingerprint_texts,
-            unique_texts,
-            self._settings.normalize,
-            self.fusion is not None and {"injection", "jailbreak"} <= checks,
-        )
-        features = {fp.digest: fp.features for fp in fingerprints}
-        digest_of = {text: fp.digest for text, fp in zip(unique_texts, fingerprints, strict=True)}
-        heuristics = {fp.digest: fp.heuristics for fp in fingerprints}
-        # Normal forms, for the model path only. PII below never sees them:
-        # its spans index the text the caller sent.
-        views = {fp.digest: fp.view for fp in fingerprints if fp.view is not None}
+        fingerprints = await loop.run_in_executor(self._prep, _fingerprint_texts, unique_texts)
+        digest_of = {text: fp[0] for text, fp in zip(unique_texts, fingerprints, strict=True)}
+        heuristics = {fp[0]: fp[1] for fp in fingerprints}
         # Whitespace-only texts have nothing to classify and skip the models.
         scorable = {digest_of[text]: text for text in unique_texts if text.strip()}
 
@@ -221,9 +152,7 @@ class Scanner:
         pii_task: asyncio.Task[dict[str, list[Span]]] | None = None
 
         if need_injection:
-            injection_task = loop.create_task(
-                timed("injection", lambda: self._injection(scorable, views))
-            )
+            injection_task = loop.create_task(timed("injection", lambda: self._injection(scorable)))
         if "jailbreak" in checks:
             if gated:
                 assert injection_task is not None
@@ -233,13 +162,13 @@ class Scanner:
                     scores = await gate_scores
                     return await timed(
                         "jailbreak",
-                        lambda: self._jailbreak(scorable, views, self._gate(scores, heuristics)),
+                        lambda: self._jailbreak(scorable, self._gate(scores, heuristics)),
                     )
 
                 jailbreak_task = loop.create_task(gated_jailbreak())
             else:
                 jailbreak_task = loop.create_task(
-                    timed("jailbreak", lambda: self._jailbreak(scorable, views, set(scorable)))
+                    timed("jailbreak", lambda: self._jailbreak(scorable, set(scorable)))
                 )
         if "pii" in checks:
             pii_task = loop.create_task(
@@ -288,23 +217,6 @@ class Scanner:
                         for s in pii.get(digest, [])
                     ]
                 )
-            if self.fusion is not None and result.injection and result.jailbreak:
-                inj, jb, feats = injection.get(digest), jailbreak.get(digest), features[digest]
-                # Only when both scores were really computed: a jailbreak check
-                # skipped by the gate (or an empty text) has no score to fuse,
-                # and the model was not trained to guess one.
-                if inj is not None and jb is not None and not jb.skipped and feats is not None:
-                    risk = self.fusion.predict(
-                        feature_values(
-                            feats,
-                            injection=inj.score,
-                            chunks=inj.chunks,
-                            jailbreak=jb.score,
-                            top_label=jb.top_label,
-                            heuristics=heuristics[digest],
-                        )
-                    )
-                    result.risk = RiskResult(score=round(risk, 6), model=self._fusion_name)
             results.append(result)
 
         if "injection" not in checks:
@@ -324,7 +236,6 @@ class Scanner:
                 "chars": sum(len(s.text) for s in request.segments),
                 "max_injection": max((r.score for r in injection.values()), default=None),
                 "max_jailbreak": max((r.score for r in jailbreak.values()), default=None),
-                "max_risk": max((r.risk.score for r in results if r.risk), default=None),
                 "pii_entities": sum(len(v) for v in pii.values()),
                 "heuristics": sorted({name for names in heuristics.values() for name in names}),
                 "timings_ms": timings,
@@ -351,42 +262,10 @@ class Scanner:
             if result.score >= threshold or heuristics[digest]
         }
 
-    @staticmethod
-    async def _score_forms[S](
-        score: Callable[[str], Awaitable[S]],
-        texts: dict[str, str],
-        views: dict[str, str],
-        digests: list[str],
-        combine: Callable[[S, S], S],
-    ) -> list[S]:
-        """Score each segment as received and, where it differs, in its normal
-        form, and combine the two.
-
-        Both, not just the normal form: every fold is lossy for some
-        legitimate text, so the original score is kept as a floor and the
-        normal form can only add signal (README, "Input normalisation", has
-        the measurements behind this). Two segments that normalise to the same
-        string share one model call.
-        """
-        forms = list(
-            dict.fromkeys(
-                form for d in digests for form in (texts[d], views.get(d)) if form is not None
-            )
-        )
-        by_form = dict(
-            zip(forms, await asyncio.gather(*(score(form) for form in forms)), strict=True)
-        )
-        return [
-            combine(by_form[texts[d]], by_form[views[d]]) if d in views else by_form[texts[d]]
-            for d in digests
-        ]
-
-    async def _injection(
-        self, texts: dict[str, str], views: dict[str, str]
-    ) -> dict[str, _Injection]:
+    async def _injection(self, texts: dict[str, str]) -> dict[str, _Injection]:
         with tracer.start_as_current_span("detector.injection") as span:
             digests = list(texts)
-            cached = await self.cache.get_many(self._injection_version, digests, _valid_injection)
+            cached = await self.cache.get_many(self.injection.version, digests, _valid_injection)
             out: dict[str, _Injection] = {}
             misses: list[str] = []
             for digest, (value, source) in zip(digests, cached, strict=True):
@@ -396,14 +275,12 @@ class Scanner:
                 else:
                     out[digest] = _Injection(float(value["score"]), value["chunks"], cached=True)
 
-            scores = await self._score_forms(
-                self.injection.score, texts, views, misses, _max_injection
-            )
+            scores = await asyncio.gather(*(self.injection.score(texts[d]) for d in misses))
             fresh = {
                 d: {"score": s.score, "chunks": s.chunks}
                 for d, s in zip(misses, scores, strict=True)
             }
-            self.cache.put_many(self._injection_version, fresh)
+            self.cache.put_many(self.injection.version, fresh)
             for digest, score in zip(misses, scores, strict=True):
                 out[digest] = _Injection(score.score, score.chunks, cached=False)
 
@@ -415,15 +292,13 @@ class Scanner:
             )
             return out
 
-    async def _jailbreak(
-        self, texts: dict[str, str], views: dict[str, str], selected: set[str]
-    ) -> dict[str, _Jailbreak]:
+    async def _jailbreak(self, texts: dict[str, str], selected: set[str]) -> dict[str, _Jailbreak]:
         with tracer.start_as_current_span("detector.jailbreak") as span:
             # Gate first, cache second: a skipped text stays skipped even if a
             # score for it happens to be cached, so the response depends only
             # on the request and the configuration, never on cache state.
             digests = [d for d in texts if d in selected]
-            cached = await self.cache.get_many(self._jailbreak_version, digests, _valid_jailbreak)
+            cached = await self.cache.get_many(self.jailbreak.version, digests, _valid_jailbreak)
             out: dict[str, _Jailbreak] = {}
             misses: list[str] = []
             for digest, (value, source) in zip(digests, cached, strict=True):
@@ -435,14 +310,12 @@ class Scanner:
                         float(value["score"]), value["top_label"], skipped=False, cached=True
                     )
 
-            scores = await self._score_forms(
-                self.jailbreak.score, texts, views, misses, _max_jailbreak
-            )
+            scores = await asyncio.gather(*(self.jailbreak.score(texts[d]) for d in misses))
             fresh = {
                 d: {"score": s.score, "top_label": s.top_label}
                 for d, s in zip(misses, scores, strict=True)
             }
-            self.cache.put_many(self._jailbreak_version, fresh)
+            self.cache.put_many(self.jailbreak.version, fresh)
             for digest, score in zip(misses, scores, strict=True):
                 out[digest] = _Jailbreak(score.score, score.top_label, skipped=False, cached=False)
 

@@ -65,13 +65,6 @@ class PiiResult(BaseModel):
     entities: list[PiiEntity]
 
 
-class RiskResult(BaseModel):
-    # One calibrated probability from the learned fusion of both model scores,
-    # the heuristics and a few structural features. `model` names the artifact.
-    score: float
-    model: str
-
-
 class SegmentResult(BaseModel):
     id: str
     # None means "not requested"; the route serialises with exclude_none so the
@@ -80,9 +73,6 @@ class SegmentResult(BaseModel):
     jailbreak: JailbreakResult | None = None
     pii: PiiResult | None = None
     heuristics: list[str]
-    # Present only when both the injection and the jailbreak score were
-    # requested and computed for this segment (and FUSION=on).
-    risk: RiskResult | None = None
 
 
 class ScanResponse(BaseModel):
