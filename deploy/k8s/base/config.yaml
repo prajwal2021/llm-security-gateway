@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmsec-env
+data:
+  # Non-secret settings shared by the services. Secrets (database URLs with
+  # credentials, upstream API keys, the audit signing key) come from the
+  # `llmsec-secrets` Secret, which is NOT in this repository: create it from a
+  # secret manager (External Secrets, Sealed Secrets, CSI driver).
+  KAFKA_BROKERS: "kafka.data.svc.cluster.local:9092"
+  KAFKA_TOPIC: "llm.interactions"
+  QDRANT_URL: "http://qdrant.data.svc.cluster.local:6333"
+  CLICKHOUSE_HOST: "clickhouse.data.svc.cluster.local"
+  CLICKHOUSE_DATABASE: "llmsec"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+  OTEL_TRACES_SAMPLER_ARG: "0.1"
+  DETECTOR_URL: "http://detector:8000"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-config
+data:
+  gateway.json: |
+    {
+      "providers": [
+        {"name": "openai", "kind": "openai", "base_url": "https://api.openai.com/v1", "api_key_env": "OPENAI_API_KEY"},
+        {"name": "anthropic", "kind": "anthropic", "base_url": "https://api.anthropic.com", "api_key_env": "ANTHROPIC_API_KEY",
+         "model_map": {"gpt-4o-mini": "claude-haiku-5-5", "gpt-4o": "claude-sonnet-5-6"}, "default_model": "claude-haiku-5-5"}
+      ]
+    }

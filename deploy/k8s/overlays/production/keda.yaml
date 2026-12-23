@@ -1,0 +1,37 @@
+# The asynchronous tier scales on backlog, not CPU. Lag is the honest signal:
+# it is exactly how stale session health is. KEDA also scales the scorers to
+# their minimum when the queue is empty, which CPU-based HPA cannot express.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: dispatcher
+  namespace: llmsec
+spec:
+  scaleTargetRef: {name: dispatcher}
+  minReplicaCount: 2
+  maxReplicaCount: 6          # = partition count of llm.interactions
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.data.svc.cluster.local:9092
+        consumerGroup: llmsec-dispatcher
+        topic: llm.interactions
+        lagThreshold: "1000"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: scorer
+  namespace: llmsec
+spec:
+  scaleTargetRef: {name: scorer}
+  minReplicaCount: 2
+  maxReplicaCount: 24
+  cooldownPeriod: 300
+  triggers:
+    - type: redis
+      metadata:
+        addressFromEnv: CELERY_REDIS_ADDRESS
+        listName: celery        # Celery's default queue is a Redis list
+        listLength: "200"
+        databaseIndex: "1"

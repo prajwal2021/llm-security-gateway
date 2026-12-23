@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llmsec
+  labels:
+    # Restricted Pod Security Standard: the API server rejects any pod in this
+    # namespace that runs as root, adds capabilities or mounts host paths.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

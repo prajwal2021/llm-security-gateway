@@ -1,0 +1,131 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gateway
+automountServiceAccountToken: false   # the gateway never calls the Kubernetes API
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gateway
+  labels: {app.kubernetes.io/name: gateway, app.kubernetes.io/part-of: llmsec}
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app.kubernetes.io/name: gateway}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0   # never go below current capacity during a rollout
+      maxSurge: 25%
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: gateway, app.kubernetes.io/part-of: llmsec}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9100"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: gateway
+      # Must exceed preStop pause (3s) + SHUTDOWN_GRACE (25s), or Kubernetes
+      # SIGKILLs the pod while it is still draining streams.
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: gateway}
+      containers:
+        - name: gateway
+          image: llmsec/gateway:latest
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: admin, containerPort: 9100}
+          envFrom:
+            - configMapRef: {name: llmsec-env}
+            - secretRef: {name: llmsec-secrets}
+          env:
+            - {name: GATEWAY_CONFIG, value: /etc/llmsec/gateway.json}
+            - {name: SHUTDOWN_GRACE, value: 25s}
+          volumeMounts:
+            - {name: config, mountPath: /etc/llmsec, readOnly: true}
+          # Startup: give a cold pod time to load tenants before liveness applies.
+          startupProbe:
+            httpGet: {path: /readyz, port: admin}
+            periodSeconds: 2
+            failureThreshold: 30
+          # Readiness gates traffic; it fails first during shutdown.
+          readinessProbe:
+            httpGet: {path: /readyz, port: admin}
+            periodSeconds: 5
+            failureThreshold: 2
+          # Liveness checks only the process, never dependencies: restarting
+          # the gateway does not fix Redis.
+          livenessProbe:
+            httpGet: {path: /healthz, port: admin}
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 250m, memory: 128Mi}
+            # Memory is limited (it is incompressible: exceeding it must fail
+            # fast). CPU is not: a CPU limit throttles the Go runtime in 100 ms
+            # CFS periods and shows up directly as tail latency on a proxy.
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: config
+          configMap: {name: gateway-config}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  labels: {app.kubernetes.io/name: gateway}
+spec:
+  selector: {app.kubernetes.io/name: gateway}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: gateway}
+  minReplicas: 3
+  maxReplicas: 30
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 60}
+  behavior:
+    # Scale up fast, scale down slowly. Removing a gateway pod cuts its open
+    # streams after the grace period, so do it rarely and only once load has
+    # clearly gone.
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - {type: Percent, value: 100, periodSeconds: 30}
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - {type: Pods, value: 1, periodSeconds: 60}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: gateway
+spec:
+  # Node drains and cluster upgrades may take one gateway pod at a time.
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: gateway}

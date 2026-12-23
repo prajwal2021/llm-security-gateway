@@ -1,0 +1,131 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: detector
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: detector
+  labels: {app.kubernetes.io/name: detector, app.kubernetes.io/part-of: llmsec}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: detector}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: detector, app.kubernetes.io/part-of: llmsec}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: detector
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: detector
+          image: llmsec/detector:latest
+          ports:
+            - {name: http, containerPort: 8000}
+          envFrom:
+            - configMapRef: {name: llmsec-env}
+          env:
+            - name: REDIS_URL
+              valueFrom: {secretKeyRef: {name: llmsec-secrets, key: REDIS_URL}}
+            - {name: HF_HOME, value: /models}
+            # Model weights are baked into the image or pre-pulled into the
+            # volume; pods must not depend on huggingface.co being reachable
+            # at start-up.
+            - {name: HF_HUB_OFFLINE, value: "1"}
+          volumeMounts:
+            - {name: models, mountPath: /models}
+            - {name: tmp, mountPath: /tmp}
+          # Loading and warming two transformer models takes tens of seconds.
+          # The startup probe allows up to 5 minutes; without it, liveness
+          # would kill the pod mid-load, forever.
+          startupProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            # Inference is CPU-bound: request whole cores so the scheduler does
+            # not co-locate detectors on an oversubscribed node.
+            requests: {cpu: "2", memory: 3Gi}
+            limits: {memory: 4Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: models
+          persistentVolumeClaim: {claimName: detector-models}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: detector-models
+spec:
+  accessModes: [ReadOnlyMany]
+  resources:
+    requests: {storage: 5Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: detector
+  labels: {app.kubernetes.io/name: detector}
+spec:
+  selector: {app.kubernetes.io/name: detector}
+  ports:
+    - {name: http, port: 8000, targetPort: http}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: detector
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: detector}
+  minReplicas: 2
+  maxReplicas: 20
+  metrics:
+    # CPU is the right signal here (unlike for the I/O-bound gateway): the
+    # detector's work is forward passes.
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 65}
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - {type: Pods, value: 4, periodSeconds: 60}
+    scaleDown:
+      stabilizationWindowSeconds: 300
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: detector
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: detector}

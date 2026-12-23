@@ -1,0 +1,209 @@
+// Package server is the HTTP surface of the gateway.
+package server
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/pprof"
+	"sort"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/gofiber/fiber/v2"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/llm-security-gateway/gateway/internal/audit"
+	"github.com/llm-security-gateway/gateway/internal/auth"
+	"github.com/llm-security-gateway/gateway/internal/config"
+	"github.com/llm-security-gateway/gateway/internal/events"
+	"github.com/llm-security-gateway/gateway/internal/guard"
+	"github.com/llm-security-gateway/gateway/internal/oai"
+	"github.com/llm-security-gateway/gateway/internal/provider"
+	"github.com/llm-security-gateway/gateway/internal/ratelimit"
+	"github.com/llm-security-gateway/gateway/internal/session"
+	"github.com/llm-security-gateway/gateway/internal/tenant"
+)
+
+// Deps are the collaborators the server needs. Every one is an interface or a
+// nil-tolerant type, so the server runs (degraded) with any subset of the
+// infrastructure, and tests can supply in-memory versions.
+type Deps struct {
+	Cfg      *config.Config
+	Log      *slog.Logger
+	Tenants  *tenant.Store
+	Limiter  *ratelimit.Limiter
+	Sessions *session.Store
+	Nonces   auth.NonceStore
+	Scanner  guard.Scanner
+	Router   *provider.Router
+	Events   events.Publisher
+	Audit    *audit.Writer
+	Models   []string
+	// ReadyChecks are consulted by /readyz in addition to the built-in ones.
+	ReadyChecks map[string]func(context.Context) error
+}
+
+// Server owns the Fiber app and the admin listener.
+type Server struct {
+	Deps
+	app     *fiber.App
+	admin   *http.Server
+	ready   atomic.Bool
+	streams sync.WaitGroup // open SSE responses, for graceful shutdown
+}
+
+// New wires routes.
+func New(d Deps) *Server {
+	s := &Server{Deps: d}
+	s.app = fiber.New(fiber.Config{
+		DisableStartupMessage: true,
+		// "tcp" listens on IPv4 and IPv6. Fiber's default is IPv4 only, and
+		// some private networks (Railway's among them) address services over
+		// IPv6: the gateway would start, pass its own health check and be
+		// unreachable.
+		Network:     "tcp",
+		BodyLimit:   d.Cfg.BodyLimit,
+		ReadTimeout: 30 * time.Second,
+		IdleTimeout: 120 * time.Second,
+		// No WriteTimeout: it would put a deadline on the whole response and
+		// cut every long completion stream. Streams are bounded by the
+		// upstream idle timeout and the total request timeout instead.
+		ErrorHandler: func(c *fiber.Ctx, err error) error {
+			code := fiber.StatusInternalServerError
+			var fe *fiber.Error
+			if errors.As(err, &fe) {
+				code = fe.Code
+			}
+			typ := "invalid_request_error"
+			if code >= 500 {
+				typ = "server_error"
+			}
+			return c.Status(code).JSON(oai.ErrorBody{Error: oai.ErrorDetail{Message: err.Error(), Type: typ}})
+		},
+	})
+	s.app.Post("/v1/chat/completions", s.chat)
+	s.app.Get("/v1/models", s.models)
+
+	mux := http.NewServeMux()
+	mux.Handle("/metrics", promhttp.Handler())
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		// Liveness answers one question: is this process able to serve HTTP?
+		// It checks no dependency on purpose. If it did, a Redis outage would
+		// make Kubernetes restart every gateway pod, which fixes nothing and
+		// drops every in-flight stream.
+		w.WriteHeader(http.StatusOK)
+	})
+	mux.HandleFunc("/readyz", s.readyz)
+	// Profiling lives on the admin port, which is never exposed outside the
+	// cluster. Being able to pull a CPU or heap profile from a misbehaving
+	// production pod, without a redeploy, is worth the few handlers.
+	mux.HandleFunc("/debug/pprof/", pprof.Index)
+	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	s.admin = &http.Server{Addr: d.Cfg.AdminAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	return s
+}
+
+// App exposes the Fiber app for tests.
+func (s *Server) App() *fiber.App { return s.app }
+
+// readyz reports whether this replica should receive traffic. Only
+// dependencies without which *no* request can be served make it unready.
+// Redis, Kafka and Postgres-for-audit are degradable and reported as such.
+func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
+	if !s.ready.Load() {
+		http.Error(w, "shutting down or not started", http.StatusServiceUnavailable)
+		return
+	}
+	if s.Tenants.Len() == 0 {
+		http.Error(w, "no tenants loaded", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	names := make([]string, 0, len(s.ReadyChecks))
+	for name := range s.ReadyChecks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	w.Header().Set("Content-Type", "text/plain")
+	body := "ready\n"
+	for _, name := range names {
+		if err := s.ReadyChecks[name](ctx); err != nil {
+			body += name + ": degraded (" + err.Error() + ")\n"
+		} else {
+			body += name + ": ok\n"
+		}
+	}
+	_, _ = w.Write([]byte(body))
+}
+
+// Start begins serving. It returns when a listener fails.
+func (s *Server) Start() error {
+	errc := make(chan error, 2)
+	go func() {
+		if err := s.admin.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			errc <- err
+		}
+	}()
+	go func() { errc <- s.app.Listen(s.Cfg.ListenAddr) }()
+	s.ready.Store(true)
+	return <-errc
+}
+
+// Shutdown drains the server.
+//
+// Order matters:
+//  1. Fail readiness and wait briefly. Kubernetes removes the pod from
+//     Service endpoints asynchronously; without the pause, traffic keeps
+//     arriving at a listener that is about to close.
+//  2. Stop accepting connections and wait for in-flight requests, including
+//     open streams, up to the grace period.
+//  3. Only then flush the audit writer and the Kafka producer, so the records
+//     produced by the last requests are not left in memory.
+func (s *Server) Shutdown(ctx context.Context, preStop time.Duration) {
+	s.ready.Store(false)
+	select {
+	case <-time.After(preStop):
+	case <-ctx.Done():
+	}
+	if err := s.app.ShutdownWithContext(ctx); err != nil {
+		s.Log.Warn("http shutdown", "error", err)
+	}
+	done := make(chan struct{})
+	go func() { s.streams.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		s.Log.Warn("shutdown grace expired with streams still open")
+	}
+	if s.Audit != nil {
+		if err := s.Audit.Close(ctx); err != nil {
+			s.Log.Warn("audit flush", "error", err)
+		}
+	}
+	if err := s.Events.Close(ctx); err != nil {
+		s.Log.Warn("event flush", "error", err)
+	}
+	_ = s.admin.Shutdown(ctx)
+}
+
+func (s *Server) models(c *fiber.Ctx) error {
+	if _, err := s.authenticate(c, nil); err != nil {
+		return s.writeAuthError(c, err)
+	}
+	type model struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		OwnedBy string `json:"owned_by"`
+	}
+	data := make([]model, len(s.Models))
+	for i, id := range s.Models {
+		data[i] = model{ID: id, Object: "model", OwnedBy: "llmsec-gateway"}
+	}
+	return c.JSON(fiber.Map{"object": "list", "data": data})
+}

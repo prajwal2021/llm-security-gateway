@@ -1,0 +1,41 @@
+{
+  "providers": [
+    {
+      "name": "mock-primary",
+      "kind": "openai",
+      "base_url": "http://localhost:8081/v1",
+      "model_map": {"gpt-4o-mini": "mock-fast", "gpt-4o": "mock-large"}
+    },
+    {
+      "name": "mock-secondary",
+      "kind": "openai",
+      "base_url": "http://localhost:8082/v1",
+      "model_map": {"gpt-4o-mini": "mock-fast", "gpt-4o": "mock-large"}
+    },
+    {
+      "name": "openai",
+      "kind": "openai",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY"
+    },
+    {
+      "name": "anthropic",
+      "kind": "anthropic",
+      "base_url": "https://api.anthropic.com",
+      "api_key_env": "ANTHROPIC_API_KEY",
+      "model_map": {"gpt-4o-mini": "claude-haiku-5-5", "gpt-4o": "claude-sonnet-5-6"},
+      "default_model": "claude-haiku-5-5"
+    }
+  ],
+  "tenants": [
+    {
+      "id": "dev",
+      "name": "Local development (no Postgres)",
+      "api_key": "sk-demo-dev-0000000000000000",
+      "config": {
+        "rate_limit": {"rps": 1000, "burst": 2000},
+        "providers": ["mock-primary", "mock-secondary"]
+      }
+    }
+  ]
+}

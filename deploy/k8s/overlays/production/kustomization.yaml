@@ -1,0 +1,18 @@
+# Production overlay: pinned image tags, autoscaling on the signals that
+# actually reflect load for each tier, and an ingress.
+#
+# Requires in the cluster: prometheus-adapter (custom pod metrics for the
+# gateway HPA) and KEDA (lag-based scaling for the asynchronous tier).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ingress.yaml
+  - keda.yaml
+images:
+  # Deploy by immutable digest or version tag, never :latest.
+  - {name: llmsec/gateway, newName: registry.example.com/llmsec/gateway, newTag: "1.0.0"}
+  - {name: llmsec/detector, newName: registry.example.com/llmsec/detector, newTag: "1.0.0"}
+  - {name: llmsec/workers, newName: registry.example.com/llmsec/workers, newTag: "1.0.0"}
+patches:
+  - path: gateway-hpa-patch.yaml

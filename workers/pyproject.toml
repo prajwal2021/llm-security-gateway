@@ -1,0 +1,67 @@
+[project]
+name = "llmsec-workers"
+version = "0.1.0"
+description = "Asynchronous scoring pipeline for the LLM Security Gateway: Kafka dispatcher, Celery scorers, session drift."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "confluent-kafka>=2.5",
+    "celery[redis]>=5.4",
+    "redis>=5.0",
+    "clickhouse-connect>=0.8",
+    "qdrant-client>=1.12",
+    "sentence-transformers>=3.0",
+    "transformers>=4.44",
+    "torch>=2.4",
+    "numpy>=1.26",
+    "pydantic>=2.8",
+    "prometheus-client>=0.20",
+    "opentelemetry-api>=1.27",
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.27",
+    "sentencepiece>=0.2",
+    "protobuf>=4",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "fakeredis[lua]>=2.23",
+    "mypy>=1.11",
+    "ruff>=0.6",
+]
+
+# Built-in scorers register through the same entry-point group third parties
+# use, so the plugin path is exercised on every start, not only in tests.
+[project.entry-points."llmsec.scorers"]
+toxicity = "llmsec_workers.scorers.toxicity:ToxicityScorer"
+hallucination = "llmsec_workers.scorers.hallucination:HallucinationScorer"
+relevance = "llmsec_workers.scorers.relevance:RelevanceScorer"
+drift = "llmsec_workers.scorers.drift:DriftScorer"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llmsec_workers"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -m 'not slow'"
+markers = ["slow: loads real models (run with -m slow)"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
+# Line length is the formatter's job; long literals in tests and report text stay readable.
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+ignore_missing_imports = true
+# Celery's decorators and signals are untyped.
+disallow_untyped_decorators = false

@@ -1,0 +1,19 @@
+# The gateway is I/O-bound: a pod can hold thousands of idle-ish SSE streams
+# at low CPU and still be out of memory and file descriptors. So in addition
+# to CPU, scale on open streams per pod (exported as
+# llmsec_gateway_active_streams and surfaced through prometheus-adapter).
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: gateway
+  namespace: llmsec
+spec:
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 60}
+    - type: Pods
+      pods:
+        metric: {name: llmsec_gateway_active_streams}
+        target: {type: AverageValue, averageValue: "2000"}

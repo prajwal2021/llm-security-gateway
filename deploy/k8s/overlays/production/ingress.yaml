@@ -1,0 +1,28 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gateway
+  namespace: llmsec
+  annotations:
+    # SSE: the proxy must not buffer the response or cut it at its default
+    # 60 s read timeout. Without these three lines streaming appears to work
+    # in a quick test and then stalls or truncates long completions.
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
+    nginx.ingress.kubernetes.io/proxy-body-size: 4m
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [llm-gateway.example.com]
+      secretName: gateway-tls
+  rules:
+    - host: llm-gateway.example.com
+      http:
+        paths:
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port: {name: http}

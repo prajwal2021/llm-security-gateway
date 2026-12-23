@@ -1,0 +1,20 @@
+global:
+  scrape_interval: 5s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: gateway
+    static_configs:
+      - targets: ["gateway:9100"]
+  - job_name: detector
+    static_configs:
+      - targets: ["detector:8000"]
+  - job_name: dispatcher
+    static_configs:
+      - targets: ["dispatcher:9200"]
+  - job_name: scorer
+    static_configs:
+      - targets: ["scorer:9201"]

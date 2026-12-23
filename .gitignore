@@ -1,0 +1,21 @@
+# build output
+gateway/bin/
+*.test
+*.out
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# local state
+.env
+*.log
+.DS_Store
+
+# Railway CLI link state
+.railway/

@@ -1,0 +1,69 @@
+[project]
+name = "llmsec-detector"
+version = "0.1.0"
+description = "Synchronous scoring service for the LLM Security Gateway: prompt injection, jailbreak, PII."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic>=2.9",
+    "torch>=2.5",
+    "transformers>=4.46",
+    "sentencepiece>=0.2",
+    "protobuf>=5",
+    "presidio-analyzer>=2.2.355",
+    "spacy>=3.8,<3.9",
+    "en-core-web-sm",
+    "redis>=5.2",
+    "prometheus-client>=0.21",
+    "opentelemetry-api>=1.28",
+    "opentelemetry-sdk>=1.28",
+    "opentelemetry-exporter-otlp-proto-grpc>=1.28",
+    "opentelemetry-instrumentation-fastapi>=0.49b0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "httpx>=0.27",
+]
+eval = [
+    "datasets>=3.1",
+    "scikit-learn>=1.5",
+    "numpy>=1.26",
+    "psutil>=6",
+]
+
+[tool.uv]
+default-groups = ["dev", "eval"]
+
+# On Linux (the container) torch comes from the CPU-only index: the default
+# PyPI wheel for linux/amd64 bundles the CUDA runtime, several GB that a CPU
+# pod never uses. macOS keeps the PyPI wheel, which is the one with MPS.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+en-core-web-sm = { url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl" }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llmsec_detector"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["slow: loads the real models (multi-GB download on first run)"]
+addopts = "-m 'not slow' -q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

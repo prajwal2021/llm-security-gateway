@@ -1,0 +1,72 @@
+# Alerts are written against symptoms a user or an auditor would notice, with
+# the likely cause in the annotation. Each has a `for:` so one bad scrape does
+# not page anyone.
+groups:
+  - name: llmsec-gateway
+    rules:
+      - alert: GatewayOverheadHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(llmsec_gateway_overhead_seconds_bucket[5m]))) > 0.25
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "Gateway is adding more than 250 ms at p95 before the upstream call"
+          description: "Usually the detector: check llmsec_detector_queue_wait_seconds and detector CPU."
+
+      - alert: GuardFailingClosed
+        expr: sum(rate(llmsec_gateway_detections_total{type="detector_unavailable",action="block"}[5m])) > 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "Requests are being refused because the detector is unavailable"
+
+      - alert: GuardFailingOpen
+        expr: sum(rate(llmsec_gateway_detections_total{type="detector_unavailable",action="flag"}[5m])) > 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "Requests are passing unscanned (fail-open tenants) because the detector is unavailable"
+
+      - alert: UpstreamBreakerOpen
+        expr: max by (tenant, provider) (llmsec_gateway_breaker_state) == 2
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Circuit breaker open for {{ $labels.tenant }} -> {{ $labels.provider }}"
+
+      - alert: AllUpstreamsFailing
+        expr: sum(rate(llmsec_gateway_requests_total{status="503",decision=~"allow|redact|flag"}[5m])) > 0.1
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "Requests pass the guard but no upstream provider can serve them"
+
+      - alert: AuditRecordsLost
+        expr: sum(increase(llmsec_gateway_audit_records_total{result=~"failed|dropped"}[10m])) > 0
+        labels: {severity: page}
+        annotations:
+          summary: "Audit records were dropped or failed to commit"
+          description: "This is a compliance event, not a performance one. Check Postgres."
+
+      - alert: EventsDropped
+        expr: sum(rate(llmsec_gateway_events_total{result=~"dropped|failed"}[5m])) > 0
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Interaction events are not reaching Kafka; asynchronous scoring has gaps"
+
+  - name: llmsec-pipeline
+    rules:
+      - alert: ScoringLagHigh
+        expr: sum(llmsec_dispatcher_lag) > 5000
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Dispatcher is more than 5000 events behind"
+          description: "Session health is stale while this fires: slow attacks are detected later."
+
+      - alert: ScorerFailures
+        expr: sum by (scorer) (rate(llmsec_scorer_tasks_total{result="failed"}[10m])) > 0
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Scorer {{ $labels.scorer }} is failing tasks"

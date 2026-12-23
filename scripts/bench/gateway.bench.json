@@ -1,0 +1,32 @@
+{
+  "providers": [
+    {"name": "mock-primary", "kind": "openai", "base_url": "http://127.0.0.1:18081/v1"},
+    {"name": "mock-secondary", "kind": "openai", "base_url": "http://127.0.0.1:18082/v1"}
+  ],
+  "tenants": [
+    {
+      "id": "bench-proxy",
+      "name": "all guards off: measures the proxy core alone",
+      "api_key": "sk-bench-proxy",
+      "config": {
+        "rate_limit": {"rps": 100000, "burst": 100000},
+        "providers": ["mock-primary", "mock-secondary"],
+        "policy": {
+          "injection": {"threshold": 0.85, "action": "off"},
+          "jailbreak": {"threshold": 0.8, "action": "off"},
+          "pii": {"action": "off"},
+          "secrets_out": "off"
+        }
+      }
+    },
+    {
+      "id": "bench-guarded",
+      "name": "default strict policy: detector on the path",
+      "api_key": "sk-bench-guarded",
+      "config": {
+        "rate_limit": {"rps": 100000, "burst": 100000},
+        "providers": ["mock-primary", "mock-secondary"]
+      }
+    }
+  ]
+}
