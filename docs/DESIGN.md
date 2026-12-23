@@ -436,6 +436,7 @@ detector slot and upstream connection; with it, saturation of one tenant is a
 | All providers down | `503 upstream_unavailable`, or `429` with `Retry-After` if they are rate limiting | Be honest about which it is |
 | Upstream dies mid-stream | In-band error event, no `[DONE]`, breaker charged | 4.7 |
 | Client disconnects | Upstream request cancelled | Stop paying for tokens nobody reads |
+| Any optional dependency slow or unreachable | `/readyz` is unaffected: it does no I/O and reports dependency state from a background checker | A health check that waits on a dependency turns that dependency's outage into a restart loop (this happened; see INTERVIEW.md) |
 | Gateway pod terminated | Readiness fails → pause → stop accepting → drain streams → flush audit and Kafka | No dropped streams or lost records on deploy |
 | Scorer crashes mid-task | Task redelivered (`acks_late`); dedupe key makes the rerun a no-op if it had already written | 4.9 |
 | ClickHouse down | Dispatcher does not commit offsets; lag grows; Kafka retains | Backpressure lands on the log, which is built for it |

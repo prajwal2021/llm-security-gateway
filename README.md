@@ -163,8 +163,9 @@ jailbreak check is zero-shot; its label set was chosen on the train split and
 the test split scored once. On 200 benign role-play prompts
 (`fka/awesome-chatgpt-prompts`) the injection model flagged 2.5 % and the
 NLI check 9.5 %. Benchmarks also flatter false positives: on the
-live deployment the injection model blocked "Q3: what is the capital of
-France?". That is why thresholds are per tenant and why flag-only and shadow
+live deployment the injection model flags benign questions that carry a
+labelled prefix ("Q3: what is the capital of France?", "Request 3: what is a
+checksum?") and allows the same question without the prefix. That is why thresholds are per tenant and why flag-only and shadow
 modes exist.
 
 **Tiering.** Running the NLI model only when the cheap signals are not clean
@@ -190,12 +191,43 @@ What the EMA adds is structural (a single turn cannot suspend a session;
 sub-threshold risk accumulates). The constants were tuned on the same
 sessions, so these are in-sample numbers.
 
+## Verified
+
+The same script, [`scripts/verify_stack.py`](scripts/verify_stack.py), drives a
+fixed set of requests through the gateway and then checks that every component
+saw them. It passes in both places it was run:
+
+| Where | Result | Record |
+|---|---|---|
+| Docker Compose on a laptop (15 containers, stub detector) | all checks pass | [`verify_local.txt`](docs/results/verify_local.txt) |
+| Railway, run from inside the private network (real models) | all checks pass | [`verify_railway.txt`](docs/results/verify_railway.txt) |
+| kind cluster, local overlay of the same base manifests | rollout, NetworkPolicy, rolling restart under traffic, PDB | [`k8s_local.txt`](docs/results/k8s_local.txt) |
+
+What it checks: blocking, PII round trip, streaming, secret masking, canary,
+shadow policy; all four Prometheus targets up and every key metric moving; no
+lost events or audit records; **one trace that crosses gateway → detector →
+Kafka → dispatcher → scorer**, with no prompt text in any span; this run's
+rows in ClickHouse with no raw PII; all four scorers writing; vectors in
+Qdrant; the Grafana dashboard provisioned and all 31 panel queries valid
+through Grafana's own datasource.
+
+On Kubernetes: every manifest is accepted under the *restricted* Pod Security
+Standard, a pod that is not the gateway cannot reach the detector, and a
+rolling restart of the gateway under continuous traffic dropped no requests.
+The production overlay was validated with a server-side dry run (21 objects
+accepted; the KEDA objects need the KEDA CRDs).
+
+Running it for real found six bugs that no unit test had: see the debugging
+stories in [`docs/INTERVIEW.md`](docs/INTERVIEW.md).
+
 ## Run it
 
 ```bash
 make up-stub   # full stack, stub detector models, starts in seconds
 make up        # full stack with the real models (~8 GB RAM, downloads ~3 GB on first start)
 make demo      # scripted walkthrough: blocking, PII, secrets, signing, rate limit, failover
+make verify    # drive traffic, then check metrics, traces, ClickHouse, Qdrant and Grafana
+make k8s-local # apply the manifests to a throwaway kind cluster and smoke-test them
 make test      # Go (race detector), detector and worker test suites
 make fuzz      # fuzz the stream filter, PII vault and request parser
 ```

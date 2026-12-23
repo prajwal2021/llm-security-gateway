@@ -1,0 +1,56 @@
+
+== 1. Gateway behaviour
+   detector warm after 1 request(s)
+  PASS  benign requests are served  (6/6 returned 200)
+  PASS  prompt injection is blocked  (HTTP 400)
+  PASS  PII is redacted upstream and rehydrated  (decision=redact)
+  PASS  streaming works end to end  (HTTP 200, 11 events)
+  PASS  secrets in output are masked
+  PASS  system-prompt leak is withheld (canary)
+  PASS  shadow tenant flags instead of blocking
+  PASS  unknown API key is rejected
+
+   waiting 75s for the asynchronous pipeline and metric scrapes ...
+
+== 2. Prometheus
+  PASS  all four scrape targets are up  ({'dispatcher': '1', 'gateway': '1', 'detector': '1', 'scorer': '1'})
+  PASS  gateway counted requests by decision  (57)
+  PASS  gateway overhead histogram has samples  (42)
+  PASS  detector scanned and timed checks  (163)
+  PASS  detector scan cache was exercised  (128)
+  PASS  gateway published events to Kafka  (57)
+  PASS  dispatcher consumed events  (57)
+  PASS  scorers completed tasks  (143)
+  PASS  drift scorer recorded session states  (57)
+  PASS  audit records were committed  (114)
+  PASS  shadow policy decisions recorded  (14)
+  PASS  prompt-leak detection recorded  (3)
+   gateway overhead p95 over the last 5m: 804.7 ms
+  PASS  no events or audit records were lost  (0)
+  PASS  alert and recording rules loaded and evaluate  (19 rules, unhealthy: [])
+
+== 3. Jaeger
+  PASS  all four services report traces  (['llmsec-detector', 'llmsec-dispatcher', 'llmsec-gateway', 'llmsec-scorer'])
+  PASS  one trace spans gateway, detector, dispatcher and scorer  (best trace 3071ef74b58605f4 covers ['llmsec-detector', 'llmsec-dispatcher', 'llmsec-gateway', 'llmsec-scorer'])
+   spans in that trace (10): detector:POST /v1/scan, detector:POST /v1/scan http receive, detector:POST /v1/scan http send, detector:detector.injection, detector:detector.pii, dispatcher:llm.interactions process, gateway:POST /v1/chat/completions, gateway:guard.input, scorer:score drift
+  PASS  no prompt text in span attributes  (0 offending tags)
+
+== 4. ClickHouse
+  PASS  this run's interactions were stored  (13 rows)
+   by decision: allow=9, block=1, flag=2, redact=1
+  PASS  no raw PII was stored for the redacting tenant  (0 rows contain the address)
+  PASS  all four scorers wrote scores  ({'drift': ['13', '0.241'], 'hallucination': ['3', '0'], 'relevance': ['11', '0.792'], 'toxicity': ['11', '0.001']})
+  PASS  hourly rollup materialized view is populated  (27 rows)
+
+== 5. Qdrant
+  PASS  collection attack_exemplars holds vectors  (70 points)
+  PASS  collection session_turns holds vectors  (85 points)
+
+== 6. Grafana
+  PASS  Grafana is healthy
+  PASS  dashboard is provisioned  (31 panels)
+  PASS  every panel query is valid through Grafana's datasource  (errors: [])
+   28/31 panels have data; empty (no such activity in this run): ['Rate limited by tenant', 'Bulkhead rejections and prompt-leak detections', 'Circuit breaker state']
+
+ALL CHECKS PASSED
+verifier exit status: 0

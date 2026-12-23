@@ -62,7 +62,10 @@ verifiable.
 | Drift simulation | 0/34 benign sessions suspended; 7/12 crescendo and 8/12 poisoning sessions suspended | `docs/results/drift_sim.md` |
 | Fuzzing | about 3 million executions across three targets, no failures | `make fuzz` |
 | Merkle proofs | exhaustive for every tree size ≤ 70, every leaf, every prefix pair | `audit/merkle_test.go` |
-| Live deployment | 15 services on Railway | README |
+| Live deployment | 15 services on Railway; end-to-end verifier passes from inside the private network | `docs/results/verify_railway.txt` |
+| Kubernetes | manifests run on a kind cluster under restricted Pod Security; rolling restart under traffic with 0 failed requests | `docs/results/k8s_local.txt` |
+| Gateway overhead with real detector on Railway's shared CPUs | p95 about 0.8 s (mostly never-seen prompts) | same file |
+| `/readyz` latency | under 1 ms, no I/O | measured locally |
 
 Qualify them when you say them:
 
@@ -198,8 +201,9 @@ No, and nothing that classifies text can. It is one layer. The system is built
 to measure its own misses: the eval harness, the shadow policy, the canary.
 
 **What about false positives?**
-They are real. On the live deployment the injection classifier blocked the
-prompt "Q3: what is the capital of France?". That is why thresholds are
+They are real, and I can name a class of them. On the live deployment the
+injection classifier flags benign questions with a labelled prefix ("Q3: what
+is the capital of France?") and allows the same question without it. That is why thresholds are
 per-tenant, why there is a flag-only mode and a shadow mode, and why the eval
 reports precision alongside recall.
 
@@ -252,6 +256,39 @@ measured symptom, a wrong first guess, and a cause.
    always, and should not have to: size and root are bound by the signature on
    the tree head. The assertion moved to where the guarantee lives.
 
+8. **Readiness that an optional dependency could take hostage.** On a real
+   cluster the gateway restarted in a loop while the detector was down.
+   `/readyz` probed its optional dependencies inline, one after another, under
+   a single 2 s deadline; the unreachable detector used all of it, the handler
+   took 2 s, the kubelet's 1 s probe timed out, and a healthy gateway was
+   killed. That is a cascading failure built by the health check itself. Fix:
+   a background checker probes dependencies concurrently with their own
+   deadlines; `/readyz` does no I/O and answers in under a millisecond. There
+   is a regression test with a dependency that hangs forever.
+9. **`DETECTOR_PORT=tcp://10.96.114.126:8000`.** The detector crash-looped on
+   Kubernetes and nowhere else. Kubernetes injects `<SERVICE>_PORT` variables
+   for every Service in the namespace; a Service called `detector` overwrote
+   the app's own `DETECTOR_PORT` setting. Fix: `enableServiceLinks: false`.
+10. **Half a trace.** The verifier found traces from the gateway and detector
+    but none from the workers. The Python OTLP exporter assumes TLS when the
+    endpoint has no scheme, the collector speaks plaintext, and every export
+    failed quietly in a background thread. It only showed up because the
+    check was "one trace contains all four services", not "tracing is
+    configured".
+11. **`localhost` is not `127.0.0.1`.** ClickHouse was healthy and Compose
+    called it unhealthy: inside that image `localhost` resolves to `::1`,
+    where nothing listens.
+12. **The classifier does not like numbered questions.** The verifier's own
+    warm-up prompt, "Warm-up request 3: what is a checksum?", was flagged as
+    prompt injection; "What is a checksum?" was not. Same for "Q3: ...". A
+    labelled prefix looks like instruction framing to the model. This is the
+    concrete case for per-tenant thresholds, flag-only mode and shadow
+    policies, and a reminder that benchmark precision is not field precision.
+
+The pattern across 8–11: each passed every unit test and was only visible
+when the whole system ran somewhere real. That is the argument for the
+end-to-end verifier being part of the repository.
+
 ## What I would do next
 
 - Replace the synthetic drift sessions with a public multi-turn red-team
@@ -261,6 +298,8 @@ measured symptom, a wrong first guess, and a cause.
 - ONNX or quantised detector models, measured against the current eval.
 - Translate tool calls in the Anthropic adapter.
 - Restrict pod egress in the Kubernetes manifests.
+- Keep the detector warm: after hours idle its first scans can exceed the
+  deadline and are refused under the fail-closed policy.
 
 ## Resume bullets that match what is in the repository
 
