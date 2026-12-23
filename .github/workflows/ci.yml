@@ -44,7 +44,14 @@ jobs:
       - run: go vet ./...
       # -race: the gateway is concurrent by nature (breaker, audit batching,
       # stream writer). A data race is a correctness bug, so it fails the build.
-      - run: go test -race -count=1 ./...
+      - run: go test -race -count=1 -coverpkg=./internal/... -coverprofile=cover.out ./...
+      # Coverage is a floor, not a goal: it exists to catch a package that
+      # arrives with no tests, which is how five did the first time.
+      - name: coverage floor (80%)
+        run: |
+          total=$(go tool cover -func=cover.out | awk '/^total:/ {sub("%","",$3); print $3}')
+          echo "total statement coverage: ${total}%"
+          awk -v t="$total" 'BEGIN { exit (t >= 80.0) ? 0 : 1 }'
       # Short fuzzing pass on every push; the corpus grows in the build cache.
       - name: fuzz
         run: |
