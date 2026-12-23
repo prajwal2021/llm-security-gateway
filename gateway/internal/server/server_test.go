@@ -885,15 +885,29 @@ func TestShutdownDrainsOpenStreams(t *testing.T) {
 func TestOversizedBodyIsRejectedInOpenAIFormat(t *testing.T) {
 	h := newHarness(t)
 	big := chatBody(strings.Repeat("x", 2<<20), false) // harness limit is 1 MiB
-	r := h.post(t, keyStrict, big, nil)
-	if r.status != http.StatusRequestEntityTooLarge {
-		t.Fatalf("status %d", r.status)
+
+	// Expect: 100-continue makes the client wait for the server's verdict
+	// before sending the body. Without it the server answers 413 and closes
+	// while the client is still writing two megabytes, and whether the client
+	// sees the response or a connection reset is a race.
+	req, _ := http.NewRequest(http.MethodPost, h.url+"/v1/chat/completions", strings.NewReader(big))
+	req.Header.Set("Authorization", "Bearer "+keyStrict)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Expect", "100-continue")
+	resp, err := (&http.Client{Transport: &http.Transport{ExpectContinueTimeout: 5 * time.Second}}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status %d", resp.StatusCode)
 	}
 	var eb struct {
 		Error struct{ Message, Type string } `json:"error"`
 	}
-	if err := json.Unmarshal([]byte(r.body), &eb); err != nil || eb.Error.Type != "invalid_request_error" {
-		t.Fatalf("error body is not the OpenAI envelope: %s", r.body)
+	if err := json.Unmarshal(raw, &eb); err != nil || eb.Error.Type != "invalid_request_error" {
+		t.Fatalf("error body is not the OpenAI envelope: %s", raw)
 	}
 	if h.scanner.calls.Load() != 0 {
 		t.Fatal("an oversized body reached the detector")
