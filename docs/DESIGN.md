@@ -458,7 +458,11 @@ detector slot and upstream connection; with it, saturation of one tenant is a
   jailbreak NLI model costs several times the injection classifier; `gated`
   tiering skips it when the cheap signals are clean.
 - **Scorers.** Scale on Kafka lag / queue depth, not CPU (KEDA). Lag is the
-  honest signal: it is the staleness of session health.
+  honest signal: it is the staleness of session health. Measured on a laptop
+  cluster: three CPU scorer pods drain about 17 tasks/s, while a gateway at
+  300 req/s produces about 1,200 tasks/s. This tier is the one to size
+  deliberately (GPU scorers, sampling, or fewer scorers per event), and the
+  mismatch is the concrete reason it is asynchronous.
 - **Kafka.** Six partitions cap dispatcher parallelism at six. Partition count
   is the long-term scaling knob and is awkward to change for keyed topics, so
   it should be set from projected throughput, not current.

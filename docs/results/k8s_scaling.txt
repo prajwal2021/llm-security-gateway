@@ -1,0 +1,112 @@
+Kubernetes scaling test on a kind cluster (single node, Docker VM with 10 CPUs / 8 GB).
+Overlay: deploy/k8s/overlays/local-full  (metrics-server v0.9.2, KEDA v2.21.2)
+Reproduce: scripts/k8s-local.sh full && scripts/k8s-scale-test.sh
+
+== 1. Async tier on Kubernetes: verifier with observability sections skipped
+== 1. Gateway behaviour
+   detector warm after 1 request(s)
+  PASS  benign requests are served  (6/6 returned 200)
+  PASS  prompt injection is blocked  (HTTP 400)
+  PASS  PII is redacted upstream and rehydrated  (decision=redact)
+  PASS  streaming works end to end  (HTTP 200, 11 events)
+  PASS  secrets in output are masked
+  PASS  system-prompt leak is withheld (canary)
+  PASS  shadow tenant flags instead of blocking
+  PASS  unknown API key is rejected
+   waiting 100s for the asynchronous pipeline and metric scrapes ...
+== prometheus: skipped
+== jaeger: skipped
+== 4. ClickHouse
+  PASS  this run's interactions were stored  (13 rows)
+   by decision: allow=10, block=1, flag=1, redact=1
+  PASS  no raw PII was stored for the redacting tenant  (0 rows contain the address)
+  PASS  all four scorers wrote scores  ({'drift': ['13', '0.22'], 'hallucination': ['3', '0'], 'relevance': ['11', '0.792'], 'toxicity': ['11', '0.001']})
+  PASS  hourly rollup materialized view is populated  (11 rows)
+== 5. Qdrant
+  PASS  collection attack_exemplars holds vectors  (70 points)
+  PASS  collection session_turns holds vectors  (13 points)
+== grafana: skipped
+ALL CHECKS PASSED
+
+   dispatcher replicas during that run, sampled every 5 s (KEDA, Kafka lag trigger, min 0):
+        1 dispatcher=0
+        8 dispatcher=1
+       21 dispatcher=0
+
+== 2. Gateway HPA under 300 req/s for 200 s (CPU request 50m, target 60%, max 6 in this overlay)
+   13:43:39 cpu=cpu:2%/60% replicas=2 ready=2
+   13:43:49 cpu=cpu:4%/60% replicas=2 ready=2
+   13:43:59 cpu=cpu:483%/60% replicas=2 ready=2
+   13:44:10 cpu=cpu:483%/60% replicas=2 ready=4
+   13:44:20 cpu=cpu:1152%/60% replicas=4 ready=4
+   13:44:30 cpu=cpu:1205%/60% replicas=4 ready=5
+   13:44:41 cpu=cpu:1205%/60% replicas=4 ready=6
+   13:44:51 cpu=cpu:647%/60% replicas=6 ready=6
+   13:45:02 cpu=cpu:650%/60% replicas=6 ready=6
+   13:45:12 cpu=cpu:417%/60% replicas=6 ready=6
+   13:45:23 cpu=cpu:417%/60% replicas=6 ready=6
+   13:45:33 cpu=cpu:399%/60% replicas=6 ready=6
+   13:45:44 cpu=cpu:409%/60% replicas=6 ready=6
+   13:45:54 cpu=cpu:409%/60% replicas=6 ready=6
+   13:46:04 cpu=cpu:402%/60% replicas=6 ready=6
+   13:46:15 cpu=cpu:397%/60% replicas=6 ready=6
+   13:46:26 cpu=cpu:397%/60% replicas=6 ready=6
+   13:46:38 cpu=cpu:433%/60% replicas=6 ready=6
+   13:46:49 cpu=cpu:628%/60% replicas=6 ready=6
+   13:47:00 cpu=cpu:760%/60% replicas=6 ready=6
+   13:47:10 cpu=cpu:760%/60% replicas=6 ready=6
+   13:47:21 cpu=cpu:726%/60% replicas=6 ready=6
+   13:47:31 cpu=cpu:408%/60% replicas=6 ready=6
+   13:47:41 cpu=cpu:408%/60% replicas=6 ready=6
+   13:47:52 cpu=cpu:4%/60% replicas=6 ready=6
+   13:48:02 cpu=cpu:3%/60% replicas=6 ready=6
+   13:48:12 cpu=cpu:3%/60% replicas=6 ready=6
+   13:48:23 cpu=cpu:3%/60% replicas=6 ready=6
+   13:48:33 cpu=cpu:6%/60% replicas=6 ready=5
+   13:48:44 cpu=cpu:6%/60% replicas=6 ready=5
+   13:48:54 cpu=cpu:8%/60% replicas=5 ready=5
+   13:49:04 cpu=cpu:6%/60% replicas=5 ready=5
+   13:49:15 cpu=cpu:4%/60% replicas=5 ready=5
+   13:49:25 cpu=cpu:4%/60% replicas=5 ready=5
+
+   load generator: 60000 requests at 300 req/s, statuses {'200': 60000}, transport errors 0
+   time to first token p50 109 ms, p95 3202 ms, p99 5643 ms (node CPU-saturated: gateway pods request 50m each)
+
+== 3. Scaling decisions as recorded by the cluster (UTC)
+   (Kubernetes de-duplicates repeated events, so a repeated "New size" keeps only its latest
+   timestamp. The 10-second samples in section 2 are the exact gateway timeline.)
+   2026-12-23T19:25:10Z   dispatcher                        ScalingReplicaSet              Scaled up replica set dispatcher-5bb8865f9c from 0 to 1
+   2026-12-23T19:25:10Z   scorer                            ScalingReplicaSet              Scaled up replica set scorer-8697b8f8cd from 0 to 1
+   2026-12-23T19:39:12Z   dispatcher                        ScalingReplicaSet              Scaled down replica set dispatcher-5bb8865f9c from 1 to 0
+   2026-12-23T19:41:03Z   dispatcher                        ScalingReplicaSet              Scaled down replica set dispatcher-67499c5f8c from 1 to 0
+   2026-12-23T19:43:43Z   dispatcher                        ScalingReplicaSet              Scaled up replica set dispatcher-67499c5f8c from 0 to 1
+   2026-12-23T19:43:51Z   dispatcher                        ScalingReplicaSet              Scaled up replica set dispatcher-67499c5f8c from 1 to 3
+   2026-12-23T19:43:51Z   keda-hpa-dispatcher               SuccessfulRescale              New size: 3; reason: external metric s0-kafka-llm-interactions(&LabelSelector{MatchLabe
+   2026-12-23T19:43:51Z   keda-hpa-scorer                   SuccessfulRescale              New size: 3; reason: external metric s0-redis-llmsec-scores(&L
+   2026-12-23T19:43:51Z   keda-hpa-scorer                   SuccessfulRescale              New size: 3; reason: external metric s0-redis-llmsec-scores(&LabelSelector{MatchLabels:
+   2026-12-23T19:43:51Z   scorer                            ScalingReplicaSet              Scaled up replica set scorer-8697b8f8cd from 1 to 3
+   2026-12-23T19:43:57Z   gateway                           SuccessfulRescale              New size: 4; reason: cpu resource utilization (percentage of request) above target
+   2026-12-23T19:50:15Z   gateway                           SuccessfulRescale              New size: 5; reason: cpu resource utilization (percentage of request) above target
+   2026-12-23T19:50:31Z   gateway                           SuccessfulRescale              New size: 6; reason: cpu resource utilization (percentage of request) above target
+   2026-12-23T19:51:47Z   gateway                           SuccessfulRescale              New size: 5; reason: All metrics below target
+   2026-12-23T19:51:48Z   dispatcher                        ScalingReplicaSet              Scaled down replica set dispatcher-67499c5f8c from 3 to 0
+   2026-12-23T19:52:47Z   gateway                           SuccessfulRescale              New size: 4; reason: All metrics below target
+   2026-12-23T19:53:47Z   gateway                           SuccessfulRescale              New size: 3; reason: All metrics below target
+   2026-12-23T19:54:47Z   gateway                           SuccessfulRescale              New size: 2; reason: All metrics below target
+   2026-12-23T20:03:56Z   keda-hpa-scorer                   SuccessfulRescale              New size: 1; reason: All metrics below target
+   2026-12-23T20:03:56Z   scorer                            ScalingReplicaSet              Scaled down replica set scorer-8697b8f8cd from 3 to 1
+
+== 4. Backlog and scale-down
+   The 60,000 requests produced about 244,000 scoring tasks. Three scorer pods (2 threads each,
+   CPU-bound at ~0.9 core per pod) drained about 17 tasks/s, so the backlog would have taken hours:
+   13:49:53 queue=204106 scorer=3/3 dispatcher=3
+   13:50:57 queue=241507 scorer=3/3 dispatcher=3
+   13:52:04 queue=244052 scorer=3/3 dispatcher=0
+   13:53:07 queue=242954 scorer=3/3 dispatcher=0
+   13:54:11 queue=241876 scorer=3/3 dispatcher=0
+   13:55:14 queue=240832 scorer=3/3 dispatcher=0
+   13:56:19 queue=239775 scorer=3/3 dispatcher=0
+   13:57:22 queue=238750 scorer=3/3 dispatcher=0
+   The test queue was then cleared; KEDA returned the scorers to 1 after the 5-minute stabilisation window:
+   13:59:07 queue=0 scorer=3
+   14:04:06 queue=0 scorer=1

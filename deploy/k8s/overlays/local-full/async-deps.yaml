@@ -1,0 +1,178 @@
+# In-cluster stand-ins for the managed Kafka, ClickHouse and Qdrant that
+# production points at. Single replicas, ephemeral storage.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kafka
+  labels: {app.kubernetes.io/name: kafka, llmsec/tier: local-deps}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: kafka}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: kafka, llmsec/tier: local-deps}
+    spec:
+      # Essential here: with service links on, Kubernetes would inject
+      # KAFKA_PORT=tcp://..., which the Kafka image reads as broker config.
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: kafka
+          image: apache/kafka:3.9.0
+          env:
+            - {name: KAFKA_NODE_ID, value: "1"}
+            - {name: KAFKA_PROCESS_ROLES, value: "broker,controller"}
+            - {name: KAFKA_CONTROLLER_QUORUM_VOTERS, value: "1@localhost:9093"}
+            - {name: KAFKA_LISTENERS, value: "PLAINTEXT://:9092,CONTROLLER://localhost:9093"}
+            # Fully qualified on purpose. Clients connect to the bootstrap
+            # address and are then told to use the advertised one; a short
+            # name resolves only inside this namespace, and KEDA's operator
+            # reads consumer lag from another.
+            - {name: KAFKA_ADVERTISED_LISTENERS, value: "PLAINTEXT://kafka.llmsec.svc.cluster.local:9092"}
+            - {name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP, value: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT"}
+            - {name: KAFKA_CONTROLLER_LISTENER_NAMES, value: CONTROLLER}
+            - {name: KAFKA_INTER_BROKER_LISTENER_NAME, value: PLAINTEXT}
+            - {name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS, value: "6"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR, value: "1"}
+            - {name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR, value: "1"}
+            - {name: KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS, value: "0"}
+            - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false"}
+            - {name: KAFKA_LOG_DIRS, value: /var/lib/kafka/data/logs}
+            - {name: KAFKA_HEAP_OPTS, value: "-Xms384m -Xmx768m"}
+          ports: [{containerPort: 9092}]
+          readinessProbe:
+            tcpSocket: {port: 9092}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {memory: 1280Mi}
+          volumeMounts: [{name: data, mountPath: /var/lib/kafka/data}]
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumes: [{name: data, emptyDir: {}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: kafka}
+spec:
+  selector: {app.kubernetes.io/name: kafka}
+  ports: [{port: 9092}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickhouse
+  labels: {app.kubernetes.io/name: clickhouse, llmsec/tier: local-deps}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: clickhouse}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: clickhouse, llmsec/tier: local-deps}
+    spec:
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 101, runAsGroup: 101, fsGroup: 101, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: clickhouse
+          # The stock image with db/clickhouse/*.sql baked into the init
+          # directory (deploy/railway/clickhouse/Dockerfile).
+          image: llmsec/clickhouse:dev
+          env:
+            - {name: CLICKHOUSE_DB, value: llmsec}
+            - {name: CLICKHOUSE_USER, value: default}
+            - {name: CLICKHOUSE_PASSWORD, value: ""}
+            - {name: CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT, value: "1"}
+          ports: [{containerPort: 8123}]
+          readinessProbe:
+            httpGet: {path: /ping, port: 8123}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {memory: 1536Mi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/clickhouse}
+            - {name: logs, mountPath: /var/log/clickhouse-server}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumes:
+        - {name: data, emptyDir: {}}
+        - {name: logs, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: clickhouse}
+spec:
+  selector: {app.kubernetes.io/name: clickhouse}
+  ports: [{port: 8123}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qdrant
+  labels: {app.kubernetes.io/name: qdrant, llmsec/tier: local-deps}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: qdrant}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: qdrant, llmsec/tier: local-deps}
+    spec:
+      enableServiceLinks: false
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, fsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: qdrant
+          image: qdrant/qdrant:v1.21.0-unprivileged   # the default image runs as root, which the namespace forbids
+          ports: [{containerPort: 6333}]
+          readinessProbe:
+            httpGet: {path: /readyz, port: 6333}
+            periodSeconds: 5
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          volumeMounts:
+            - {name: storage, mountPath: /qdrant/storage}
+            - {name: snapshots, mountPath: /qdrant/snapshots}
+          securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumes:
+        - {name: storage, emptyDir: {}}
+        - {name: snapshots, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: qdrant}
+spec:
+  selector: {app.kubernetes.io/name: qdrant}
+  ports: [{port: 6333}]
+---
+# KEDA's operator runs in its own namespace and has to read Kafka consumer lag
+# and the Redis queue length. Default-deny would otherwise block it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: local-deps-from-keda}
+spec:
+  podSelector:
+    matchLabels: {llmsec/tier: local-deps}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: keda}
+---
+# Load generators for the scaling test reach the gateway like the ingress would.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: gateway-from-loadgen}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: gateway}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {llmsec/role: loadgen}
+      ports: [{port: 8080}]

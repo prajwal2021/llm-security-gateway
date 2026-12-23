@@ -3,7 +3,7 @@ COMPOSE := docker compose -f deploy/compose/docker-compose.yml
 DB_URL  := postgres://llmsec:llmsec@postgres:5432/llmsec?sslmode=disable
 
 .DEFAULT_GOAL := help
-.PHONY: help test test-go test-detector test-workers lint up up-stub down logs ps demo verify k8s-local k8s-local-down \
+.PHONY: help test test-go test-detector test-workers lint up up-stub down logs ps demo verify k8s-local k8s-full k8s-scale-test k8s-local-down \
         bench eval drift-sim audit-verify audit-checkpoint audit-prove fuzz dashboard k8s-render
 
 help: ## Show this help
@@ -50,6 +50,12 @@ verify: ## Drive traffic and check every component saw it (metrics, traces, Clic
 
 k8s-local: ## Apply the manifests to a throwaway kind cluster and smoke-test them
 	scripts/k8s-local.sh
+
+k8s-full: ## The whole system on kind (adds Kafka, ClickHouse, Qdrant, workers, metrics-server, KEDA)
+	scripts/k8s-local.sh full
+
+k8s-scale-test: ## Load the full cluster and watch the HPA and KEDA scale (run after k8s-full)
+	scripts/k8s-scale-test.sh
 
 k8s-local-down: ## Delete the kind cluster
 	scripts/k8s-local.sh down

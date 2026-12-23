@@ -88,6 +88,7 @@ jobs:
         run: |
           kubectl kustomize deploy/k8s/base > /dev/null
           kubectl kustomize deploy/k8s/overlays/local > /dev/null
+          kubectl kustomize deploy/k8s/overlays/local-full > /dev/null
           kubectl kustomize deploy/k8s/overlays/production > /dev/null
       - name: compose config
         run: docker compose -f deploy/compose/docker-compose.yml config --quiet

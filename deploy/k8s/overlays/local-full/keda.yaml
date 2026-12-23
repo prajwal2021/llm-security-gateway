@@ -1,0 +1,40 @@
+# The same two scalers as production, with thresholds small enough to trip on
+# a laptop's worth of traffic.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: dispatcher
+spec:
+  scaleTargetRef: {name: dispatcher}
+  # Scale to zero when there is nothing to consume, and back up when lag
+  # appears. An idle pipeline costs nothing; Kafka holds the events meanwhile.
+  minReplicaCount: 0
+  maxReplicaCount: 3
+  pollingInterval: 5
+  cooldownPeriod: 45
+  triggers:
+    - type: kafka
+      metadata:
+        bootstrapServers: kafka.llmsec.svc.cluster.local:9092
+        consumerGroup: llmsec-dispatcher
+        topic: llm.interactions
+        lagThreshold: "20"
+        offsetResetPolicy: earliest
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: scorer
+spec:
+  scaleTargetRef: {name: scorer}
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  pollingInterval: 5
+  cooldownPeriod: 60
+  triggers:
+    - type: redis
+      metadata:
+        address: redis.llmsec.svc.cluster.local:6379
+        listName: llmsec.scores
+        listLength: "40"
+        databaseIndex: "1"

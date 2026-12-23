@@ -3,7 +3,9 @@
 # smoke-tests them: rollout, probes, NetworkPolicy, PodDisruptionBudget,
 # a rolling restart under traffic, and a real request through the gateway.
 #
-#   scripts/k8s-local.sh          # create cluster, load images, apply, test
+#   scripts/k8s-local.sh          # synchronous plane: create cluster, load images, apply, test
+#   scripts/k8s-local.sh full     # everything: adds Kafka, ClickHouse, Qdrant, workers,
+#                                 # metrics-server (HPA) and KEDA; then run scripts/k8s-scale-test.sh
 #   scripts/k8s-local.sh down     # delete the cluster
 #
 # Needs: docker, kind, kubectl. Images are built here unless already present.
@@ -20,25 +22,51 @@ fi
 
 step() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 
+OVERLAY=deploy/k8s/overlays/local
+DEPLOYS="postgres redis mock-primary mock-secondary detector gateway"
+IMAGES="llmsec/gateway:dev llmsec/detector:dev"
+if [[ "${1:-}" == "full" ]]; then
+  OVERLAY=deploy/k8s/overlays/local-full
+  DEPLOYS="postgres redis kafka clickhouse qdrant mock-primary mock-secondary detector gateway scorer"
+  IMAGES="$IMAGES llmsec/workers:dev llmsec/clickhouse:dev"
+fi
+
 step "Images"
 docker image inspect llmsec/gateway:dev  >/dev/null 2>&1 || docker build -q -t llmsec/gateway:dev gateway
 docker image inspect llmsec/detector:dev >/dev/null 2>&1 || docker build -q -t llmsec/detector:dev detector
-docker image inspect llmsec/workers:dev  >/dev/null 2>&1 || docker build -q -t llmsec/workers:dev workers
+if [[ "${1:-}" == "full" ]]; then
+  docker image inspect llmsec/workers:dev    >/dev/null 2>&1 || docker build -q -t llmsec/workers:dev workers
+  docker image inspect llmsec/clickhouse:dev >/dev/null 2>&1 || docker build -q -t llmsec/clickhouse:dev -f deploy/railway/clickhouse/Dockerfile .
+fi
 
 step "Cluster"
-kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || kind create cluster --name "$CLUSTER" --wait 90s
+kind get clusters 2>/dev/null | grep -qx "$CLUSTER" || \
+  kind create cluster --name "$CLUSTER" --config deploy/k8s/kind-config.yaml --wait 90s
 # Images are side-loaded into the node, so nothing is pulled from a registry.
-kind load docker-image --name "$CLUSTER" llmsec/gateway:dev llmsec/detector:dev
+# shellcheck disable=SC2086
+kind load docker-image --name "$CLUSTER" $IMAGES
+
+if [[ "${1:-}" == "full" ]]; then
+  step "metrics-server (for the HPAs) and KEDA (for the ScaledObjects)"
+  kubectl --context "$CTX" apply -f https://github.com/kubernetes-sigs/metrics-server/releases/download/v0.9.2/components.yaml >/dev/null
+  # kind's kubelets serve self-signed certificates.
+  kubectl --context "$CTX" -n kube-system get deploy metrics-server -o jsonpath='{.spec.template.spec.containers[0].args}' | grep -q kubelet-insecure-tls || \
+    kubectl --context "$CTX" -n kube-system patch deploy metrics-server --type=json \
+      -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]' >/dev/null
+  kubectl --context "$CTX" apply --server-side -f https://github.com/kedacore/keda/releases/download/v2.21.2/keda-2.21.2.yaml >/dev/null
+  kubectl --context "$CTX" -n keda rollout status deploy/keda-operator --timeout=240s
+fi
 
 step "Apply (server-side validation against the real API server)"
-kubectl --context "$CTX" apply -k deploy/k8s/overlays/local
+kubectl --context "$CTX" apply -k "$OVERLAY"
 
 step "Rollout"
-for d in postgres redis mock-primary mock-secondary detector gateway; do
-  $K rollout status "deploy/$d" --timeout=240s
+for d in $DEPLOYS; do
+  $K rollout status "deploy/$d" --timeout=420s
 done
 $K get pods -o wide
 $K get hpa,pdb,networkpolicy
+if [[ "${1:-}" == "full" ]]; then $K get scaledobject; fi
 
 step "Request through the gateway"
 $K port-forward svc/gateway 18080:80 >/dev/null 2>&1 &

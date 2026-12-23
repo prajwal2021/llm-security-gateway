@@ -1,0 +1,20 @@
+# kind cluster for scripts/k8s-local.sh.
+#
+# etcd runs with fsync disabled. On a laptop, Docker's VM has slow, shared
+# disk I/O; with a dozen pods starting at once etcd's fsyncs take seconds, the
+# API server stalls, and the controller-manager and scheduler lose their
+# leader leases and crash-loop, so nothing is reconciled: Deployments do not
+# roll, HPAs do not scale. Skipping fsync trades durability, which a
+# throwaway cluster does not need, for a control plane that stays up.
+# Never use this for a cluster whose state matters.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    kubeadmConfigPatches:
+      - |
+        kind: ClusterConfiguration
+        etcd:
+          local:
+            extraArgs:
+              unsafe-no-fsync: "true"

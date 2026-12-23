@@ -39,12 +39,14 @@ spec:
       containers:
         - name: dispatcher
           image: llmsec/workers:latest
-          command: ["python", "-m", "llmsec_workers.dispatcher"]
+          # The image's entrypoint picks the process from LLMSEC_ROLE.
           ports:
             - {name: metrics, containerPort: 9200}
           envFrom:
             - configMapRef: {name: llmsec-env}
             - secretRef: {name: llmsec-secrets}
+          env:
+            - {name: LLMSEC_ROLE, value: dispatcher}
           resources:
             requests: {cpu: 250m, memory: 256Mi}
             limits: {memory: 512Mi}
@@ -88,13 +90,13 @@ spec:
       containers:
         - name: scorer
           image: llmsec/workers:latest
-          command: ["celery", "-A", "llmsec_workers.celery_app", "worker", "--loglevel", "INFO", "--concurrency", "4"]
           ports:
             - {name: metrics, containerPort: 9201}
           envFrom:
             - configMapRef: {name: llmsec-env}
             - secretRef: {name: llmsec-secrets}
           env:
+            - {name: LLMSEC_ROLE, value: scorer}
             - {name: HF_HOME, value: /models}
             - {name: HF_HUB_OFFLINE, value: "1"}
           resources:

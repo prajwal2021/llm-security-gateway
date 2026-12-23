@@ -32,6 +32,6 @@ spec:
     - type: redis
       metadata:
         addressFromEnv: CELERY_REDIS_ADDRESS
-        listName: celery        # Celery's default queue is a Redis list
+        listName: llmsec.scores   # the Celery queue is a Redis list of this name (LLMSEC_CELERY_QUEUE)
         listLength: "200"
         databaseIndex: "1"

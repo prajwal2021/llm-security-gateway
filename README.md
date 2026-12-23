@@ -201,7 +201,8 @@ saw them. It passes in both places it was run:
 |---|---|---|
 | Docker Compose on a laptop (15 containers, stub detector) | all checks pass | [`verify_local.txt`](docs/results/verify_local.txt) |
 | Railway, run from inside the private network (real models) | all checks pass | [`verify_railway.txt`](docs/results/verify_railway.txt) |
-| kind cluster, local overlay of the same base manifests | rollout, NetworkPolicy, rolling restart under traffic, PDB | [`k8s_local.txt`](docs/results/k8s_local.txt) |
+| kind cluster, synchronous plane (`scripts/k8s-local.sh`) | rollout, NetworkPolicy, rolling restart under traffic, PDB | [`k8s_local.txt`](docs/results/k8s_local.txt) |
+| kind cluster, whole system with metrics-server and KEDA (`scripts/k8s-local.sh full`) | async pipeline verified; HPA and KEDA scaling observed under load | [`k8s_scaling.txt`](docs/results/k8s_scaling.txt) |
 
 What it checks: blocking, PII round trip, streaming, secret masking, canary,
 shadow policy; all four Prometheus targets up and every key metric moving; no
@@ -214,10 +215,24 @@ through Grafana's own datasource.
 On Kubernetes: every manifest is accepted under the *restricted* Pod Security
 Standard, a pod that is not the gateway cannot reach the detector, and a
 rolling restart of the gateway under continuous traffic dropped no requests.
-The production overlay was validated with a server-side dry run (21 objects
-accepted; the KEDA objects need the KEDA CRDs).
+The production overlay was validated with a server-side dry run.
 
-Running it for real found six bugs that no unit test had: see the debugging
+**Autoscaling, exercised rather than declared.** With the whole system on the
+cluster (Kafka, ClickHouse, Qdrant, dispatcher and scorers included) and 300
+req/s driven from a pod inside it for 200 s:
+
+- The gateway **HPA** went 2 → 4 → 6 replicas within about a minute and
+  stepped back 6 → 5 → 4 → 3 → 2, one pod per minute, when load stopped. All
+  60,000 requests returned 200, through scale-out and scale-in.
+- **KEDA** scaled the dispatcher from **zero** to 3 on Kafka consumer lag and
+  back to zero once the lag was consumed, and the scorers 1 → 3 on Celery
+  queue length and back to 1 after the queue emptied.
+- The scorers are the throughput ceiling of the asynchronous tier: three
+  CPU-bound pods drained about 17 tasks/s against a 244,000-task backlog.
+  That is the number that sizes this tier, and the reason it sits behind a
+  durable log instead of on the request path.
+
+Running it for real found nine bugs that no unit test had: see the debugging
 stories in [`docs/INTERVIEW.md`](docs/INTERVIEW.md).
 
 ## Run it
@@ -228,6 +243,7 @@ make up        # full stack with the real models (~8 GB RAM, downloads ~3 GB on 
 make demo      # scripted walkthrough: blocking, PII, secrets, signing, rate limit, failover
 make verify    # drive traffic, then check metrics, traces, ClickHouse, Qdrant and Grafana
 make k8s-local # apply the manifests to a throwaway kind cluster and smoke-test them
+make k8s-full  # the whole system on kind, with metrics-server and KEDA; then scripts/k8s-scale-test.sh
 make test      # Go (race detector), detector and worker test suites
 make fuzz      # fuzz the stream filter, PII vault and request parser
 ```

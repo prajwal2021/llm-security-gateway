@@ -66,6 +66,9 @@ verifiable.
 | Kubernetes | manifests run on a kind cluster under restricted Pod Security; rolling restart under traffic with 0 failed requests | `docs/results/k8s_local.txt` |
 | Gateway overhead with real detector on Railway's shared CPUs | p95 about 0.8 s (mostly never-seen prompts) | same file |
 | `/readyz` latency | under 1 ms, no I/O | measured locally |
+| Gateway HPA under 300 req/s | 2 → 4 → 6 replicas in about a minute, back down one pod per minute; 60,000 of 60,000 requests returned 200 | `docs/results/k8s_scaling.txt` |
+| KEDA | dispatcher 0 → 3 on Kafka lag and back to 0; scorers 1 → 3 on queue length and back to 1 | same |
+| Scorer throughput (3 CPU pods, laptop) | about 17 scoring tasks/s; a 60,000-request burst left a 244,000-task backlog | same |
 
 Qualify them when you say them:
 
@@ -167,6 +170,15 @@ window. Nothing is refused because of Redis.
 **Kafka is down?**
 The producer buffer fills, then events are dropped and counted. Requests are
 unaffected. The security decision is still in the audit log.
+
+**Have you actually seen it scale?**
+Yes, on a kind cluster with metrics-server and KEDA. 300 req/s took the
+gateway from 2 to 6 replicas with no failed requests; KEDA brought the
+dispatcher up from zero on Kafka lag and tripled the scorers on queue depth.
+It also showed me the real bottleneck: the scorers drained 17 tasks/s while
+the gateway produced them at about 1,200/s. The gateway scales in seconds and
+the scoring tier does not, which is exactly why the two are decoupled by a
+durable log. With an inline design that backlog would have been latency.
 
 **How does it scale by 10×?**
 Gateway: stateless, scale on CPU and on open streams. Detector: it is the
@@ -285,7 +297,26 @@ measured symptom, a wrong first guess, and a cause.
     concrete case for per-tenant thresholds, flag-only mode and shadow
     policies, and a reminder that benchmark precision is not field precision.
 
-The pattern across 8–11: each passed every unit test and was only visible
+13. **A control plane that stopped controlling.** On the full cluster,
+    Deployments would not roll and HPAs showed `<unknown>`. The workloads were
+    fine; the Kubernetes controller-manager and scheduler were crash-looping.
+    Their logs said "leader election lost". CPU on the node was idle but load
+    average was 7: I/O wait. etcd's log had 145 "slow fdatasync" warnings.
+    Docker's VM disk could not keep up with a dozen pods starting at once, so
+    etcd stalled, the API server timed out, and both controllers lost their
+    leases. For a throwaway cluster the fix is etcd without fsync. The lesson
+    is the diagnosis path: symptom at the top (no rollouts), cause three
+    layers down (disk latency under the control plane's datastore).
+14. **Kafka told KEDA to go somewhere it could not.** The KEDA Kafka scaler
+    failed with "lookup kafka: no such host" although it was configured with
+    the fully qualified address. Kafka clients bootstrap, then use the
+    address the broker *advertises*; the broker advertised the short name,
+    which resolves only inside its own namespace, and KEDA runs in another.
+15. **A YAML file valid for one parser.** Kustomize rejected a patch that
+    Python's YAML parser accepted: a trailing comment after a flow-style map
+    inside a list. Moved the comments onto their own lines.
+
+The pattern across 8–14: each passed every unit test and was only visible
 when the whole system ran somewhere real. That is the argument for the
 end-to-end verifier being part of the repository.
 

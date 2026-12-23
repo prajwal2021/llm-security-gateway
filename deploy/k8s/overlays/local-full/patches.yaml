@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llmsec-env
+data:
+  KAFKA_BROKERS: "kafka:9092"
+  # No init job here: the gateway creates the topics.
+  KAFKA_ENSURE_TOPICS: "1"
+  CLICKHOUSE_HOST: "clickhouse"
+  CLICKHOUSE_DATABASE: "llmsec"
+  QDRANT_URL: "http://qdrant:6333"
+  CELERY_BROKER_URL: "redis://redis:6379/1"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: dispatcher
+spec:
+  template:
+    spec:
+      containers:
+        - name: dispatcher
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: scorer
+spec:
+  template:
+    spec:
+      containers:
+        - name: scorer
+          env:
+            # Download models on first start; seed the threat exemplars at
+            # start because there is no init job here (seeding is idempotent).
+            - {name: HF_HUB_OFFLINE, value: "0"}
+            - {name: LLMSEC_SEED_EXEMPLARS, value: "1"}
+            - {name: LLMSEC_CONCURRENCY, value: "2"}
+          resources:
+            requests: {cpu: 100m, memory: 768Mi}
+            limits: {memory: 2Gi}
