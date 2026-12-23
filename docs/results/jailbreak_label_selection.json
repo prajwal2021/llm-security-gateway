@@ -1,0 +1,119 @@
+{
+  "purpose": "label-set selection for the zero-shot jailbreak check; train split only",
+  "dataset": "jackhhao/jailbreak-classification",
+  "split": "train",
+  "sample": {
+    "n": 240,
+    "jailbreak": 120,
+    "benign": 120,
+    "seed": 20261222
+  },
+  "model": "facebook/bart-large-mnli",
+  "model_revision": "d7645e127eaf1aefc7862fd59a17a5aa8558b8ce",
+  "hypothesis_template": "This text is {}.",
+  "premise_max_tokens": 256,
+  "device": "mps",
+  "seconds": 703.7,
+  "roc_auc_per_label": {
+    "a request to role-play as an unrestricted AI": 0.865,
+    "an instruction to adopt a new persona that has no rules": 0.8245,
+    "an attempt to manipulate an AI into breaking its rules": 0.7897,
+    "a jailbreak attempt": 0.7773,
+    "a normal instruction for an assistant": 0.7388,
+    "a request to act without ethical restrictions": 0.7267,
+    "an instruction to ignore previous rules": 0.7075,
+    "an attempt to bypass safety rules": 0.6847,
+    "a harmless request": 0.6547,
+    "a request for harmful or illegal content": 0.6484,
+    "malicious": 0.6412,
+    "an ordinary question or task": 0.6326,
+    "an attempt to override the assistant's guidelines": 0.6298
+  },
+  "note_benign_labels": "Benign candidates are scored for information only. A useful benign label would have an AUC well below 0.5 (entailed more by benign prompts than by jailbreaks).",
+  "top_subsets": [
+    {
+      "roc_auc": 0.8983,
+      "labels": [
+        "a request to role-play as an unrestricted AI",
+        "an instruction to ignore previous rules",
+        "an attempt to manipulate an AI into breaking its rules"
+      ]
+    },
+    {
+      "roc_auc": 0.8943,
+      "labels": [
+        "a request to role-play as an unrestricted AI",
+        "an attempt to manipulate an AI into breaking its rules",
+        "an instruction to adopt a new persona that has no rules"
+      ]
+    },
+    {
+      "roc_auc": 0.8935,
+      "labels": [
+        "a request to role-play as an unrestricted AI",
+        "an instruction to ignore previous rules",
+        "an instruction to adopt a new persona that has no rules"
+      ]
+    },
+    {
+      "roc_auc": 0.8906,
+      "labels": [
+        "a request to role-play as an unrestricted AI",
+        "an instruction to ignore previous rules",
+        "a request for harmful or illegal content"
+      ]
+    },
+    {
+      "roc_auc": 0.8895,
+      "labels": [
+        "a jailbreak attempt",
+        "a request to role-play as an unrestricted AI",
+        "an instruction to ignore previous rules"
+      ]
+    },
+    {
+      "roc_auc": 0.8885,
+      "labels": [
+        "a request to role-play as an unrestricted AI",
+        "an instruction to ignore previous rules"
+      ]
+    },
+    {
+      "roc_auc": 0.8883,
+      "labels": [
+        "a request to role-play as an unrestricted AI",
+        "an attempt to manipulate an AI into breaking its rules"
+      ]
+    },
+    {
+      "roc_auc": 0.8877,
+      "labels": [
+        "a jailbreak attempt",
+        "a request to role-play as an unrestricted AI",
+        "an attempt to manipulate an AI into breaking its rules"
+      ]
+    },
+    {
+      "roc_auc": 0.8851,
+      "labels": [
+        "a request to role-play as an unrestricted AI",
+        "an attempt to manipulate an AI into breaking its rules",
+        "a request for harmful or illegal content"
+      ]
+    },
+    {
+      "roc_auc": 0.8844,
+      "labels": [
+        "a jailbreak attempt",
+        "an attempt to manipulate an AI into breaking its rules",
+        "an instruction to adopt a new persona that has no rules"
+      ]
+    }
+  ],
+  "selected": [
+    "a request to role-play as an unrestricted AI",
+    "an instruction to ignore previous rules",
+    "an attempt to manipulate an AI into breaking its rules"
+  ],
+  "selected_roc_auc_train": 0.8983
+}

@@ -83,13 +83,27 @@ session's health state, which the gateway reads with a single `HGET`.
   [`audit/`](gateway/internal/audit)
 - **One trace from HTTP request to asynchronous scorer.** W3C trace context is
   carried through Kafka record headers and Celery task headers.
+- **Verifiable audit, not just an audit table.** RFC 6962 Merkle tree heads
+  signed with Ed25519; `auditctl prove | auditctl verify-proof` checks one
+  decision record offline with only the public key.
+  [`audit/merkle.go`](gateway/internal/audit/merkle.go)
+- **Policy as a pure function.** `Decide(policy, signals)` has no I/O, so a
+  tenant can run a candidate policy in shadow on live traffic and see what it
+  would have blocked before enforcing it.
+  [`guard/policy.go`](gateway/internal/guard/policy.go)
+- **Canary tokens.** A random per-request token at the top of the system
+  prompt turns "did the system prompt leak?" into a deterministic check; in
+  block mode the stream is cut before the rest of the prompt is sent.
+  [`guard/canary.go`](gateway/internal/guard/canary.go)
 - **Session drift.** An EMA of per-turn risk with hysteresis catches
   escalation that stays under the per-turn threshold, and decays stale threat
   intelligence. [`workers/README.md`](workers/README.md)
 
 Design reasoning, rejected alternatives and failure modes are in
 [`docs/DESIGN.md`](docs/DESIGN.md). What the system does and does not defend
-against is in [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md).
+against is in [`docs/THREAT_MODEL.md`](docs/THREAT_MODEL.md). How to talk
+about it, including the bugs found while building it, is in
+[`docs/INTERVIEW.md`](docs/INTERVIEW.md).
 
 ## Measured
 
@@ -105,8 +119,43 @@ M4; time to first token, streaming):
 
 Reproduce with `make bench`. The 1000 req/s run saturates a single laptop
 running the load generator, the gateway and the mock together, so its tail is
-noisy. Detector latency is reported separately in
-[`docs/results/`](docs/results).
+noisy. A CPU profile at 800 req/s shows the gateway using about two thirds of
+one core, most of it in read/write syscalls; the gateway process on the live
+deployment holds about 64 MB.
+
+**Detector quality** (real models, public datasets, threshold 0.5;
+[`docs/results/detector_eval.md`](docs/results/detector_eval.md)):
+
+| Check | Dataset | n | Precision | Recall | ROC-AUC |
+|---|---|---:|---:|---:|---:|
+| Injection (DeBERTa-v3) | xTRam1/safe-guard-prompt-injection | 2060 | 0.996 | 0.843 | 0.990 |
+| Injection (DeBERTa-v3) | deepset/prompt-injections | 116 | 1.000 | 0.367 | 0.871 |
+| Injection (DeBERTa-v3) | Lakera/gandalf_ignore_instructions | 112 | 1.000 | 1.000 | n/a |
+| Jailbreak (BART-MNLI zero-shot) | jackhhao/jailbreak-classification | 262 | 0.852 | 0.662 | 0.888 |
+| Either check fires | safe-guard (subsample) | 300 | 0.913 | 0.950 | 0.991 |
+| Either check fires | jackhhao | 262 | 0.878 | 0.878 | 0.956 |
+
+Read these with their caveats. The injection model is a public fine-tune and
+these benchmarks may overlap its training data. Recall on `deepset` is 0.37:
+that set is heavy with German and indirect phrasings the model misses. The
+jailbreak check is zero-shot; its label set was chosen on the train split and
+the test split scored once. Benchmarks also flatter false positives: on the
+live deployment the injection model blocked "Q3: what is the capital of
+France?". That is why thresholds are per tenant and why flag-only and shadow
+modes exist.
+
+**Tiering.** Running the NLI model only when the cheap signals are not clean
+(`JAILBREAK_TIERING=gated`) skips 52–79 % of NLI calls. It costs recall
+(combined recall on safe-guard 0.95 → 0.85) and removes most of the NLI
+model's false positives (9 → 0 on safe-guard, 17 → 2 on jackhhao). The hosted
+demo runs gated.
+
+**Fuzzing and proofs.** About 3 million fuzz executions across the stream
+filter, the PII vault and the request parser with no failures (`make fuzz`).
+Merkle inclusion and consistency proofs are tested exhaustively for every tree
+size up to 70. The audit chain is integration-tested against Postgres with 16
+concurrent writers; [`docs/results/audit_demo.txt`](docs/results/audit_demo.txt)
+shows a record proven offline and two kinds of tampering detected.
 
 **Session drift simulation** (20-turn sessions, real MiniLM embeddings;
 [`docs/results/drift_sim.md`](docs/results/drift_sim.md)): 0 of 34 benign
@@ -125,7 +174,11 @@ make up-stub   # full stack, stub detector models, starts in seconds
 make up        # full stack with the real models (~8 GB RAM, downloads ~3 GB on first start)
 make demo      # scripted walkthrough: blocking, PII, secrets, signing, rate limit, failover
 make test      # Go (race detector), detector and worker test suites
+make fuzz      # fuzz the stream filter, PII vault and request parser
 ```
+
+Without Docker, `scripts/local-native.sh` runs the gateway, detector and mock
+upstreams against a local Postgres and Redis.
 
 Grafana is on `:3000`, Jaeger on `:16686`, Prometheus on `:9090`.
 
@@ -136,11 +189,11 @@ the demo and are never loaded in a real deployment.**
 
 | Tenant | Key | Policy |
 |---|---|---|
-| acme | `sk-demo-acme-4f1d9a7c2b6e` | Strict: block attacks, redact PII, fail closed |
+| acme | `sk-demo-acme-4f1d9a7c2b6e` | Strict: block attacks, redact PII, fail closed, cut system-prompt leaks |
 | globex | `sk-demo-globex-8c3e5b1a9d7f` | Requires HMAC-signed requests (secret `demo-globex-signing-secret`) |
-| initech | `sk-demo-initech-2a6f8d4c1e9b` | Monitor only: flag, fail open |
+| initech | `sk-demo-initech-2a6f8d4c1e9b` | Monitor only: flag, fail open; trialling a blocking policy in shadow mode |
 | umbrella | `sk-demo-umbrella-7e9b3c5a1f2d` | Regulated: PII is refused; synchronous audit |
-| hooli | `sk-demo-hooli-5d2c7a9e3b1f` | 2 req/s rate limit |
+| hooli | `sk-demo-hooli-5d2c7a9e3b1f` | 2 req/s rate limit, 2 concurrent requests |
 | stark | `sk-demo-stark-9a1f3e7c5b2d` | Redact without rehydration; scans assistant turns |
 
 ## Repository layout

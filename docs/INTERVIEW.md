@@ -50,7 +50,11 @@ verifiable.
 |---|---|---|
 | Gateway-added latency, proxy core | +0.6 ms p50 / +0.9 ms p95 at 200 req/s; +0.8 / +3.3 ms at 1000 req/s | `make bench`, open-loop, localhost, Apple M4 |
 | Gateway CPU at 800 req/s streaming | about 0.66 of one core, 65 % of it in read/write syscalls | pprof CPU profile |
-| Detector quality and latency | see `docs/results/detector_eval.md` | public datasets, real models |
+| Injection detection | precision 0.996, recall 0.843 on 2060 prompts (safe-guard); recall 0.37 on deepset | `docs/results/detector_eval.md` |
+| Jailbreak detection (zero-shot) | precision 0.85, recall 0.66 on 262 prompts (jackhhao) | same |
+| Both checks together | precision 0.91 / recall 0.95 (safe-guard subsample); 0.88 / 0.88 (jackhhao) | same |
+| Gated tiering | skips 52–79 % of NLI calls; combined recall 0.95 → 0.85; NLI false positives 9 → 0 | same |
+| Gateway memory on the live deployment | about 64 MB | Railway metrics |
 | Drift simulation | 0/34 benign sessions suspended; 7/12 crescendo and 8/12 poisoning sessions suspended | `docs/results/drift_sim.md` |
 | Fuzzing | about 3 million executions across three targets, no failures | `make fuzz` |
 | Merkle proofs | exhaustive for every tree size ≤ 70, every leaf, every prefix pair | `audit/merkle_test.go` |
@@ -62,6 +66,9 @@ Qualify them when you say them:
   on the path the added latency is the detector's latency, which is a model
   forward pass and depends on hardware.
 - The benchmark is on **localhost**, so it excludes network hops.
+- The injection model is a **public fine-tune** whose training data may
+  overlap these benchmarks; its recall on `deepset` is 0.37. Lead with that
+  number yourself before an interviewer finds it.
 - The drift attack sessions are **synthetic embedding-space trajectories**,
   not real attack transcripts, and the constants were tuned on the same
   sessions. In that simulation a plain per-turn threshold detected about as
