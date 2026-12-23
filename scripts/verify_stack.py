@@ -44,6 +44,8 @@ ACME = "sk-demo-acme-4f1d9a7c2b6e"
 INITECH = "sk-demo-initech-2a6f8d4c1e9b"
 SESSION = f"verify-{int(time.time())}"
 failures: list[str] = []
+# Line-buffered even when piped to a file or `tee`, so progress is visible while it runs.
+sys.stdout.reconfigure(line_buffering=True)
 SKIP = {x.strip() for x in cfg["SKIP"].split(",") if x.strip()}
 
 

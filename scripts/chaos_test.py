@@ -38,6 +38,8 @@ UMBRELLA = "sk-demo-umbrella-7e9b3c5a1f2d"  # synchronous audit
 HOOLI = "sk-demo-hooli-5d2c7a9e3b1f"        # 2 rps, burst 4
 
 failures: list[str] = []
+# Line-buffered even when piped to a file or `tee`, so progress is visible while it runs.
+sys.stdout.reconfigure(line_buffering=True)
 RUN = f"chaos-{int(time.time())}"
 
 
