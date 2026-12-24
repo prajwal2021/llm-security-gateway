@@ -236,7 +236,7 @@ func TestStreamDeliversNewRecordsAndASlowSubscriberNeverBlocks(t *testing.T) {
 func TestIndexIsServedWithProtectiveHeaders(t *testing.T) {
 	c := New(Options{Tenants: newTenants(t)})
 	w, _ := get(t, c.Handler(), "GET", "/console/", nil, "")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "Operator console") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "LLM Security Gateway · Console") {
 		t.Fatalf("index = %d", w.Code)
 	}
 	if w.Header().Get("X-Frame-Options") != "DENY" || w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Security-Policy") == "" {
