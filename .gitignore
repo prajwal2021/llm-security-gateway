@@ -19,3 +19,6 @@ __pycache__/
 
 # Railway CLI link state
 .railway/
+
+# rendered video and its caches (rebuild with: python3 video/build.py)
+video/out/

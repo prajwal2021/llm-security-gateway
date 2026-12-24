@@ -327,6 +327,21 @@ docs/         DESIGN, THREAT_MODEL, CONTRACTS, results/
 scripts/      demo walkthrough, benchmark, dashboard generator
 ```
 
+## Video walkthrough
+
+[`video/`](video) builds a 21-minute narrated walkthrough: the pitch, a demo
+with real output from the hosted deployment, the architecture, the design
+choices, the test campaign, the model evaluation and eight interview questions.
+It is generated from [`video/scenes.py`](video/scenes.py) (slides and
+narration in one file), so it can be corrected and re-rendered:
+
+```bash
+python3 video/build.py      # writes video/out/llm-security-gateway.mp4, .srt and chapters.txt
+```
+
+Narration uses ElevenLabs when `ELEVENLABS_API_KEY` is set and the macOS
+system voice otherwise. Needs `ffmpeg` and Python `playwright` with Chromium.
+
 ## Limitations
 
 Stated up front, because a security tool that hides its gaps is worse than
