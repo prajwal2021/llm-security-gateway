@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import time
 from collections.abc import AsyncIterator
@@ -81,6 +82,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log.exception("startup_failed")
             return
         state.runtime = runtime
+        if settings.gc_freeze:
+            # Everything alive now (model weights, the spaCy pipeline, the
+            # recognisers) lives for the life of the process. Left in the
+            # collector's oldest generation, each full collection walks all of
+            # it with the GIL held; measured here as a 0.3 to 0.9 s pause of
+            # every request about every 25 s. Freezing moves those objects out
+            # of the collector's reach, so full collections only see request
+            # garbage.
+            gc.collect()
+            gc.freeze()
+        metrics.watch_gc()
         state.ready = True
         log.info(
             "ready",

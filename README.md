@@ -168,6 +168,29 @@ labelled prefix ("Q3: what is the capital of France?", "Request 3: what is a
 checksum?") and allows the same question without the prefix. That is why thresholds are per tenant and why flag-only and shadow
 modes exist.
 
+**Evasion robustness.** [`robustness_eval.md`](docs/results/robustness_eval.md)
+rewrites 242 caught attacks and 196 benign texts with 14 transformations and
+measures what survives. The detector normalises input (zero-width characters,
+homoglyphs, leetspeak, spaced letters, base64, ROT13) and scores both the
+original and the normal form, keeping the higher score: leetspeak recall goes
+67.8 % → 97.9 %, and no attack that was caught is lost. Two results are not
+flattering and are stated: the classifier flags obfuscated text whether it is
+an attack or not (benign leetspeak is flagged 73.5 %), and **padding an attack
+with about 1,200 characters of benign text on each side drops recall to 8.3 %**.
+Normalisation cannot fix that; smaller windows recover 47 % at a false-positive
+cost, and it is open.
+
+**Calibrated risk score.** [`fusion_eval.md`](docs/results/fusion_eval.md)
+compares a learned fusion of the two classifier scores against taking their
+maximum, with bootstrap confidence intervals and leave-one-dataset-out
+transfer. The shipped two-feature model improves PR-AUC by 0.015 (95 % CI
+0.007 to 0.024) and F1 at 0.5 by 0.043, and halves false positives on benign
+role prompts (11.5 % → 6.5 %); at a strict 1 % false-positive operating point
+the gain is not distinguishable from zero. A richer 17-feature model scored
+better and was rejected: appending 30 newlines to an attack cut its recall by
+17 points, because it had learned features the caller controls. The gateway
+records the score (`llmsec_gateway_risk_score`) and does not enforce on it.
+
 **Tiering.** Running the NLI model only when the cheap signals are not clean
 (`JAILBREAK_TIERING=gated`) skips 52–79 % of NLI calls. It costs recall
 (combined recall on safe-guard 0.95 → 0.85) and removes most of the NLI
@@ -235,6 +258,29 @@ req/s driven from a pod inside it for 200 s:
 Running it for real found nine bugs that no unit test had: see the debugging
 stories in [`docs/INTERVIEW.md`](docs/INTERVIEW.md).
 
+## Tested
+
+The test strategy, techniques and a table of 21 defects found by testing are in
+[`docs/TESTING.md`](docs/TESTING.md). In short:
+
+| Activity | Result |
+|---|---|
+| Unit, property and component tests | 143 Go tests under the race detector, 200 detector tests, about 100 worker tests; gateway statement coverage 86 %, with an 80 % floor in CI |
+| Fuzzing | 3 targets, about 3 million executions, no failures |
+| Mutation testing | 87–100 % of injected bugs killed in each of six packages, after writing tests for the survivors ([`mutation_testing.txt`](docs/results/mutation_testing.txt)) |
+| Contract tests | Golden files in [`docs/contracts/`](docs/contracts) checked by both sides of each service boundary |
+| Chaos tests | 9 experiments, 42 checks, all pass: each dependency stopped or killed in turn, with recovery and no data loss asserted ([`chaos_test.txt`](docs/results/chaos_test.txt)) |
+| Soak test | 15 minutes of steady load: no growth in goroutines, descriptors or memory, no lost event, 2 of 9,000 requests refused in the final run, after the fixes below ([`soak_test.txt`](docs/results/soak_test.txt)) |
+
+The soak test earned its place: the first run took the system down. A burst
+above the detector's capacity filled an unbounded queue, every answer then
+arrived after the caller had given up, and the service stayed fully busy doing
+useless work until the load stopped (74 % of requests refused). The fixes were
+a bounded queue with fast refusal, a deadline sent from the gateway so
+abandoned work is cancelled, and freezing the loaded models out of Python's
+garbage collector, which had been pausing every request for up to 0.9 s every
+25 seconds.
+
 ## Run it
 
 ```bash
@@ -245,6 +291,8 @@ make verify    # drive traffic, then check metrics, traces, ClickHouse, Qdrant a
 make k8s-local # apply the manifests to a throwaway kind cluster and smoke-test them
 make k8s-full  # the whole system on kind, with metrics-server and KEDA; then scripts/k8s-scale-test.sh
 make test      # Go (race detector), detector and worker test suites
+make chaos     # stop and kill services one at a time, check behaviour and recovery
+make soak      # 15 minutes of steady load, checking for leaks, backlog and lost events
 make fuzz      # fuzz the stream filter, PII vault and request parser
 ```
 

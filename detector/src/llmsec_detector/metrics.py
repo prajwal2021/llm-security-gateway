@@ -7,6 +7,9 @@ construction.
 
 from __future__ import annotations
 
+import gc
+import time
+
 from prometheus_client import Counter, Histogram
 
 # Spans a cache hit (well under 1 ms) to a shed-worthy multi-second scan.
@@ -60,3 +63,30 @@ QUEUE_WAIT = Histogram(
     ["model"],
     buckets=_LATENCY_BUCKETS,
 )
+
+
+GC_PAUSE = Histogram(
+    "llmsec_detector_gc_pause_seconds",
+    "Duration of one garbage collection, by generation. The GIL is held throughout.",
+    ["generation"],
+    buckets=(0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
+)
+
+_gc_started = 0.0
+_gc_watched = False
+
+
+def _on_gc(phase: str, info: dict[str, int]) -> None:
+    global _gc_started
+    if phase == "start":
+        _gc_started = time.perf_counter()
+    elif _gc_started:
+        GC_PAUSE.labels(str(info.get("generation", "?"))).observe(time.perf_counter() - _gc_started)
+
+
+def watch_gc() -> None:
+    """Record collection pauses. Idempotent: the app can start more than once per process."""
+    global _gc_watched
+    if not _gc_watched:
+        gc.callbacks.append(_on_gc)
+        _gc_watched = True

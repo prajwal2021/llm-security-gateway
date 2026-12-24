@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -191,6 +192,8 @@ func main() {
 	}
 }
 
+var runID = strconv.FormatInt(time.Now().UnixNano()%1_000_000_000, 36)
+
 func prompt(pPII, pAttack float64) string {
 	r := rand.Float64()
 	switch {
@@ -213,7 +216,10 @@ func one(client *http.Client, url, key, prompt string, stream bool, scheduled ti
 	})
 	req, _ := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Session-ID", fmt.Sprintf("load-%d", seq))
+	// Session ids are unique to this run. Reusing "load-<seq>" across runs
+	// made later runs inherit the drift state earlier runs left on the same
+	// session, and a few were refused as suspended sessions.
+	req.Header.Set("X-Session-ID", fmt.Sprintf("load-%s-%d", runID, seq))
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}

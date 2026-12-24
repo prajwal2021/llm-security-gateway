@@ -593,6 +593,7 @@ this for all three.
 | `SPACY_MODEL` | `en_core_web_sm` | Must be installed; `en_core_web_lg` for better NER |
 | `PII_WORKERS` | `2` | Threads for Presidio |
 | `PII_QUEUE_SIZE` | `32` | PII texts waiting or running beyond which requests are shed with `503 overloaded` |
+| `GC_FREEZE` | `on` | Freeze objects alive at startup out of the garbage collector (removes ~0.4 s full-collection pauses) |
 | `DETECTOR_REQUEST_TIMEOUT_MS` | `5000` | Server-side backstop per scan |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | OTLP gRPC endpoint; empty disables tracing |
 | `LOG_LEVEL` | `INFO` | |

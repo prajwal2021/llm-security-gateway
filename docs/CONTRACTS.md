@@ -85,10 +85,23 @@ Rules:
   the detector: highest score wins, then longest span). The gateway converts to
   byte offsets itself.
 - Trace context arrives in W3C `traceparent` / `tracestate` headers.
+- `risk` (optional, per result): `{"score": 0..1, "model": "fusion-v1"}`, a
+  calibrated fusion of the injection and jailbreak scores. Present only when
+  both checks were requested and computed for the segment (so absent when
+  `jailbreak.skipped` is true, and for empty text) and `FUSION=on`. The gateway
+  records it (`llmsec_gateway_risk_score`, span attribute `llmsec.risk_score`)
+  and does not enforce on it. See `docs/results/fusion_eval.md`.
+- `heuristics` names are regex rule names plus, with `NORMALIZE=on`,
+  `obfuscation_*` and `encoded_payload_*` signals from the input normaliser.
+  Consumers must tolerate names they do not know.
+- **Deadline:** the caller may send `X-LLMSec-Deadline-Ms: <milliseconds it
+  will still wait>`. The detector stops working on the request when that
+  budget is spent (capped by its own `DETECTOR_REQUEST_TIMEOUT_MS`) and answers
+  `503 deadline_exceeded`. Missing or malformed values fall back to the cap.
 
 Errors: `422` validation (including unknown PII entity names or a language
-other than `en`), `503` with `error.type` of `not_ready`, `overloaded` (the
-bounded batch queue shed the request) or `deadline_exceeded`, `500` otherwise. Body is
+other than `en`), `503` with `error.type` of `not_ready`, `overloaded` (a
+bounded work queue, model batch or PII, shed the request at admission) or `deadline_exceeded`, `500` otherwise. Body is
 `{"error": {"type": "...", "message": "..."}}`.
 
 The gateway calls this with a hard deadline (default 800 ms). On timeout or
@@ -218,6 +231,7 @@ Gateway:
 `llmsec_gateway_audit_batch_size`,
 `llmsec_gateway_active_streams`,
 `llmsec_gateway_shadow_decisions_total{tenant,live,shadow}`,
+`llmsec_gateway_risk_score{tenant}` (histogram of the detector's fused score; observed, not enforced),
 `llmsec_gateway_inflight_requests{tenant}`,
 `llmsec_gateway_bulkhead_rejected_total{tenant}`.
 
@@ -226,7 +240,8 @@ Detector:
 `llmsec_detector_check_duration_seconds{check}`,
 `llmsec_detector_batch_size{model}`,
 `llmsec_detector_cache_total{check,result}` (`result` is `hit_local`, `hit_redis` or `miss`),
-`llmsec_detector_queue_wait_seconds{model}`.
+`llmsec_detector_queue_wait_seconds{model}`,
+`llmsec_detector_shed_total{queue}` (`queue` is `pii`).
 
 Workers:
 `llmsec_dispatcher_events_total{result}`,

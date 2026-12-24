@@ -1,0 +1,63 @@
+
+== Detector down: fail closed for strict tenants, fail open where configured
+    PASS  steady state
+    PASS  strict tenant is refused, not waved through  (503 detector_unavailable)
+    PASS  the refusal is fast (bounded by the detector deadline)  (0.03s)
+    PASS  fail-open tenant is served and the pass is marked  (200 flag)
+    PASS  gateway stays ready and reports the dependency as degraded  (ready | detector: degraded (Get "http://detector:8000/readyz": dial tcp 172.19.0.14:8000: connect: connection refused) |)
+    PASS  recovers when the detector returns
+
+== Redis down: no request is refused because a cache is unavailable
+    PASS  steady state
+    PASS  requests are still served  (200 )
+    PASS  Redis timeouts do not add noticeable latency  (0.22s)
+    PASS  rate limiting still applies from the in-memory fallback  ([200, 200, 200, 200, 200, 200, 429, 429])
+    PASS  recovers
+
+== Kafka down: requests unaffected; events buffered and delivered after a short outage
+    PASS  steady state
+    PASS  all requests served while Kafka is down  ([200, 200, 200, 200, 200, 200, 200, 200, 200, 200])
+    PASS  no request waited on Kafka  (slowest 0.18s)
+    PASS  events produced during the outage reach ClickHouse afterwards  (10 of 10)
+    PASS  each event is stored exactly once  (10)
+
+== Postgres down: traffic continues, audit records are held and written on recovery
+    PASS  steady state
+    PASS  requests are served from the in-memory tenant snapshot  ([200, 200, 200, 200, 200, 200, 200, 200, 200, 200])
+    PASS  a tenant that requires synchronous audit is refused  (503 audit_unavailable)
+    PASS  nothing was written while the database was down
+    PASS  every audit record from the outage is written after recovery  (22 of 22)
+    PASS  no audit record was dropped  (0)
+    PASS  every audit chain still verifies  (OK    acme         rows=398 head_seq=398 tree_heads_verified=1 | OK    hooli        rows=24 head_seq=24 tree_heads_verified=0 | OK    initech      rows=20 head_)
+
+== Primary provider killed: failover, breaker opens, traffic returns when it is back
+    PASS  steady state on the primary  (mock-primary)
+    PASS  every request is served by the secondary  ({(200, 'mock-secondary')})
+    PASS  the breaker for (acme, mock-primary) is open  (state=2)
+    PASS  the open breaker stops traffic to the dead provider  (5 skipped)
+    PASS  traffic returns to the primary after the breaker's probes succeed
+
+== Dispatcher down: Kafka holds the backlog, nothing is lost or duplicated
+    PASS  requests served while the consumer is down
+    PASS  nothing reaches ClickHouse without the consumer  (0)
+    PASS  the whole backlog is consumed after restart  (12 of 12)
+    PASS  exactly once after de-duplication
+
+== Scorer killed mid-task (SIGKILL): unfinished tasks are redelivered, scores are not duplicated
+    PASS  burst accepted
+    PASS  every event is scored by every applicable scorer despite the kill  ({'relevance': '30', 'drift': '30', 'toxicity': '30'})
+    PASS  no score is counted twice  ({'relevance': '30', 'drift': '30', 'toxicity': '30'})
+
+== Gateway SIGTERM with streams open: in-flight streams finish (graceful drain)
+    PASS  steady state
+    PASS  all in-flight streams ran to [DONE]  (8 of 8)
+    PASS  shutdown waited for them instead of cutting at once  (stop took 7.9s)
+    PASS  gateway serves again after restart
+
+== Gateway killed (SIGKILL) under load: restart is clean and the audit chain is intact
+    PASS  steady state
+    (of 40 requests in flight around the kill: 16 completed, 24 saw the connection drop)
+    PASS  gateway serves again after the crash
+    PASS  a hard crash leaves every audit chain verifiable (no torn batch)  (OK    acme         rows=580 head_seq=580 tree_heads_verified=1 | OK    hooli        rows=24 head_seq=24 tree_heads_verified=0 | OK    initech      rows=20 head_)
+
+ALL CHAOS CHECKS PASSED

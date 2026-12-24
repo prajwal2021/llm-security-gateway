@@ -68,6 +68,7 @@ services:
     environment:
       <<: *python-env
       DETECTOR_STUB: ${DETECTOR_STUB:-0}
+      GC_FREEZE: ${GC_FREEZE:-on}
       JAILBREAK_MODEL: ${JAILBREAK_MODEL:-facebook/bart-large-mnli}
       # On CPU the NLI model costs ~0.6 s per segment, which does not fit an
       # interactive deadline. "gated" runs it only when the cheap signals are
@@ -110,6 +111,11 @@ services:
     image: llmsec/workers:dev
     command: ["celery", "-A", "llmsec_workers.celery_app", "worker", "--loglevel", "INFO", "--concurrency", "4"]
     environment: *python-env
+    # The scorers are the batch tier: they run real models and will take every
+    # core they are given while they have a backlog. On one host that starves
+    # the detector on the request path (found by the soak test), so cap them.
+    # Kubernetes does the same with resource limits.
+    cpus: ${SCORER_CPUS:-3}
     volumes:
       - models:/models
     ports:

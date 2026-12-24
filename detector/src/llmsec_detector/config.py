@@ -69,6 +69,7 @@ class Settings:
     spacy_model: str
     pii_workers: int
     pii_queue_size: int
+    gc_freeze: bool
 
     request_timeout_ms: float
     otlp_endpoint: str
@@ -144,6 +145,7 @@ class Settings:
             spacy_model=s("SPACY_MODEL", "en_core_web_sm"),
             pii_workers=i("PII_WORKERS", 2),
             pii_queue_size=i("PII_QUEUE_SIZE", 32),
+            gc_freeze=switch("GC_FREEZE", True),
             request_timeout_ms=f("DETECTOR_REQUEST_TIMEOUT_MS", 5000.0, minimum=1.0),
             otlp_endpoint=s("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
             log_level=s("LOG_LEVEL", "INFO").upper(),

@@ -432,3 +432,12 @@ def test_deadline_header_parsing_never_shortens_to_nothing(header: str | None, e
     from llmsec_detector.app import _deadline_ms
 
     assert _deadline_ms(header, 5000.0) == expected
+
+
+def test_startup_objects_are_frozen_out_of_the_collector(client: TestClient) -> None:
+    """Models live for the life of the process; a full collection must not walk them."""
+    import gc
+
+    assert gc.get_freeze_count() > 0
+    gc.collect()  # a full collection is timed and exported
+    assert _metric(client, 'llmsec_detector_gc_pause_seconds_count{generation="2"}') >= 1.0

@@ -48,6 +48,12 @@ demo: ## Scripted walkthrough of every feature against the running stack
 verify: ## Drive traffic and check every component saw it (metrics, traces, ClickHouse, Qdrant, Grafana)
 	python3 scripts/verify_stack.py
 
+chaos: ## Stop and kill services one at a time and check the documented behaviour (run after up-stub)
+	python3 scripts/chaos_test.py
+
+soak: ## Steady load for 15 minutes, checking for leaks, backlog and lost events (run after up-stub)
+	python3 scripts/soak_test.py
+
 k8s-local: ## Apply the manifests to a throwaway kind cluster and smoke-test them
 	scripts/k8s-local.sh
 

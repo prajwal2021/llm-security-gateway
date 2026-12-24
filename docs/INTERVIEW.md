@@ -69,6 +69,12 @@ verifiable.
 | Gateway HPA under 300 req/s | 2 → 4 → 6 replicas in about a minute, back down one pod per minute; 60,000 of 60,000 requests returned 200 | `docs/results/k8s_scaling.txt` |
 | KEDA | dispatcher 0 → 3 on Kafka lag and back to 0; scorers 1 → 3 on queue length and back to 1 | same |
 | Scorer throughput (3 CPU pods, laptop) | about 17 scoring tasks/s; a 60,000-request burst left a 244,000-task backlog | same |
+| Evasion robustness | leetspeak recall 67.8 % → 97.9 % with input normalisation; benign padding drops recall to 8.3 % and is not fixed | `docs/results/robustness_eval.md` |
+| Learned risk score vs `max()` | PR-AUC +0.015 (95 % CI 0.007–0.024), F1 +0.043; role-prompt false positives 11.5 % → 6.5 %; no proven gain at 1 % FPR | `docs/results/fusion_eval.md` |
+| Tests | 143 Go, 200 detector, about 100 worker tests; gateway coverage 86 %; mutation scores 87–100 % in six packages | `docs/TESTING.md` |
+| Chaos | 9 experiments, 42 checks, all pass | `docs/results/chaos_test.txt` |
+| Soak, before and after | 74 % of requests refused at 20 req/s (metastable overload) → 9 % shed in milliseconds, rest served | `docs/results/soak_test.txt` |
+| Detector GC pause | full collection 440 ms → 7 ms after `gc.freeze()` | `docs/TESTING.md` §7 |
 
 Qualify them when you say them:
 
@@ -179,6 +185,47 @@ It also showed me the real bottleneck: the scorers drained 17 tasks/s while
 the gateway produced them at about 1,200/s. The gateway scales in seconds and
 the scoring tier does not, which is exactly why the two are decoupled by a
 durable log. With an inline design that backlog would have been latency.
+
+**What happens when the detector is overloaded?**
+It sheds. Both of its work queues are bounded and refuse at admission with a
+503 in milliseconds, and the gateway sends its remaining budget in a header so
+queued work for a caller that has given up is cancelled. I know this matters
+because the first version did not do it for the PII pool, and a soak test took
+the system down: the queue grew past the gateway's 800 ms deadline, every
+answer arrived too late to use, and the detector stayed 100 % busy producing
+them. That is a metastable failure: the burst that triggered it was long gone
+and the system still served nothing. Same load after the fix: 9 % shed, 91 %
+served on time.
+
+**How do you test something like this?**
+Risk first: I listed what is expensive to get wrong (unscanned content, leaked
+PII, an outage that spreads, a lossy audit log) and aimed the heavier
+techniques there. Unit and property tests for logic; fuzzing for the parser
+and the redaction round trip; mutation testing to find out whether the tests
+would notice a bug, which found untested boundaries in security comparisons;
+contract tests with golden files so the Go and Python sides cannot drift;
+chaos tests that stop each dependency and assert the documented behaviour and
+no data loss; and a soak test, which found the three worst defects. The report
+is `docs/TESTING.md`, with a table of 21 defects and what found each.
+
+**Why did you not just use the more accurate fusion model?**
+Because it was accurate for the wrong reason. The 17-feature model won on
+every metric, then I checked whether a caller could move its score: appending
+30 newlines to an attack cut recall by 17 points. It had learned formatting
+features the attacker controls. The model I shipped uses only the two
+classifier scores, so its output moves only when a model's opinion moves. It
+is exposed as a metric and not enforced, because its calibration is relative
+to a 39 %-attack benchmark mixture and production traffic is nothing like
+that; the threshold should come from real traffic.
+
+**What attack beats your detector today?**
+Padding. Put about 1,200 characters of benign text before and after an
+injection and recall falls from 100 % of previously caught attacks to 8 %. The
+classifier scores 512-token windows and the benign text dilutes each one.
+Smaller windows recover 47 % but raise false positives on role prompts from
+2.5 % to 11 %, so I did not change the default. The honest position is that
+the synchronous classifier is one layer; the canary token, output scanning and
+session drift scoring are the layers that still see such an attack succeed.
 
 **How does it scale by 10×?**
 Gateway: stateless, scale on CPU and on open streams. Detector: it is the
@@ -316,7 +363,34 @@ measured symptom, a wrong first guess, and a cause.
     Python's YAML parser accepted: a trailing comment after a flow-style map
     inside a list. Moved the comments onto their own lines.
 
-The pattern across 8–14: each passed every unit test and was only visible
+16. **An outage that outlived its cause.** The first soak run at 20 req/s
+    was fine for four minutes, then 74 % of requests were refused for the
+    remaining eleven. The detector was at 100 % CPU and healthy by its own
+    account. Its metrics gave it away: mean PII check 3.8 s against a normal
+    15 ms. The PII check runs on a thread pool, whose queue is unbounded; one
+    burst put the queue past the gateway's 800 ms deadline, after which every
+    request was abandoned by the gateway and still executed by the detector.
+    Bounded queue, refusal at admission, and a deadline header so abandoned
+    work is cancelled. The model batcher already had all three; the thread
+    pool had been treated as "just an executor".
+17. **A pause every 25 seconds.** After that fix, a run at half the rate
+    still refused 33 requests, all within one minute. A probe at 10 req/s on
+    a quiet machine showed every check stalling together for 0.3 to 0.9 s,
+    periodically, on ordinary prompts. All checks at once means the process,
+    not the input. I added a metric on collector callbacks and it recorded a
+    0.44 s full collection lining up with a 457 ms stall: Python was walking
+    the loaded models on every full collection, holding the interpreter lock.
+    `gc.freeze()` after start-up took it to 7 ms.
+18. **The batch tier ate the request path.** In the same runs the scorers,
+    working a backlog with real models, took four cores of the shared host and
+    the detector's latency suffered for it. On Kubernetes resource limits
+    prevent this; in Compose nothing did. A CPU cap on the scorers.
+19. **A better model that was worse.** The fusion model with the best test
+    numbers lost 17 points of recall when 30 newlines were appended to an
+    attack. See the Q&A above; the lesson is to test a learned component for
+    what its inputs let an adversary do, not only for accuracy.
+
+The pattern across 8–18: each passed every unit test and was only visible
 when the whole system ran somewhere real. That is the argument for the
 end-to-end verifier being part of the repository.
 
@@ -329,6 +403,10 @@ end-to-end verifier being part of the repository.
 - ONNX or quantised detector models, measured against the current eval.
 - Translate tool calls in the Anthropic adapter.
 - Restrict pod egress in the Kubernetes manifests.
+- Counter benign-padding evasion: score smaller windows only when the cheap
+  signals disagree, or train on padded attacks; measure the false-positive cost.
+- Choose a threshold for the fused risk score from shadow-mode traffic, then
+  let a policy act on it.
 - Keep the detector warm: after hours idle its first scans can exceed the
   deadline and are refused under the fail-closed policy.
 
@@ -356,3 +434,14 @@ end-to-end verifier being part of the repository.
   workers; Prometheus histograms with multi-window SLO burn-rate alerts;
   Grafana dashboards; Kubernetes manifests with HPA, KEDA, PDBs and
   NetworkPolicies; deployed as 15 services on Railway.
+- Tested it like a product: risk-based test plan with property tests, native
+  fuzzing (3M executions), mutation testing (87–100 % kill rate in six
+  packages), consumer/provider contract tests, a nine-experiment chaos suite
+  and a soak test; found and fixed 20 defects, including a metastable overload
+  failure (74 % of requests refused → 9 % shed) and a 440 ms garbage-collection
+  pause in the model server.
+- Evaluated detector robustness against 14 evasion transformations and added
+  input normalisation (leetspeak recall 68 % → 98 %); trained and calibrated a
+  score-fusion model with bootstrap confidence intervals and leave-one-dataset-out
+  validation, and rejected a higher-scoring candidate after showing an
+  attacker could lower its score with formatting alone.
