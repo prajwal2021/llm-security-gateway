@@ -6,18 +6,23 @@ the text segments of a request (or a response) and gets back, per segment:
 - an **injection** score from a fine-tuned classifier,
 - a **jailbreak** score from zero-shot NLI,
 - **PII and secret** spans,
-- the names of any **regex heuristics** that fired.
+- the names of any **regex heuristics** that fired, and of any **obfuscation**
+  that had to be undone before scoring (zero-width characters, look-alike
+  letters, base64, ...),
+- a fused **risk** probability, when both model checks ran.
 
 It is *mechanism only*. It never decides to block: thresholds and actions are
 tenant policy and live in the gateway. The wire contract is
 [`docs/CONTRACTS.md`](../docs/CONTRACTS.md) section 2; measured quality and
-latency are in [`docs/results/detector_eval.md`](../docs/results/detector_eval.md).
+latency are in [`docs/results/detector_eval.md`](../docs/results/detector_eval.md),
+robustness to cheap evasion in [`robustness_eval.md`](../docs/results/robustness_eval.md),
+and the fusion model in [`fusion_eval.md`](../docs/results/fusion_eval.md).
 
 ```
                  POST /v1/scan
                       │
-              ┌───────▼────────┐  de-duplicate segments by text, hash, run regexes
-              │    Scanner     │  (thread pool, off the event loop)
+              ┌───────▼────────┐  de-duplicate segments by text, hash, normalise,
+              │    Scanner     │  run regexes (thread pool, off the event loop)
               └─┬─────┬──────┬─┘
      injection  │     │      │  pii
    ┌────────────▼┐ ┌──▼─────────────┐ ┌▼──────────────────┐
@@ -36,6 +41,10 @@ latency are in [`docs/results/detector_eval.md`](../docs/results/detector_eval.m
    └─────────────┘ └─────────────┘        │   resolution    │
                                           └─────────────────┘
 ```
+
+The two model paths score each segment as received and, where it differs, in
+its normal form, and keep the higher score. PII always runs on the text as
+received. When both model scores exist they are fused into `risk`.
 
 ## Run it
 
@@ -74,7 +83,15 @@ Evaluation (real models, public datasets; rewrites `docs/results/detector_eval.{
 uv run python eval/select_labels.py --device mps   # label-set selection, train split only
 uv run python eval/run_eval.py                     # accuracy + latency + footprint + report
 uv run python eval/run_eval.py --stages report     # re-render the report from saved parts
+uv run python eval/robustness.py                   # evasion robustness, NORMALIZE off vs on
+uv run python eval/train_fusion.py                 # train + evaluate the fusion model
+uv run python eval/train_fusion.py --export        # ... and rewrite fusion_v1.json + its test fixture
 ```
+
+`robustness.py` and `train_fusion.py` share a disk cache of raw model outputs
+keyed by text hash (`eval/.parts/score_cache.jsonl`), seeded from the per-text
+scores `run_eval.py` saved, so re-running either is free once a text has been
+scored. Run them one at a time: each loads both models.
 
 Container (weights live in the `/models` volume, not in the image):
 
@@ -91,6 +108,9 @@ as specified in the contract. Behaviour the contract leaves open:
 | Situation | Behaviour |
 |---|---|
 | Check not requested | Its key is absent from the result. `heuristics` is always present. |
+| `risk` | Present only when `injection` and `jailbreak` were both requested and both computed for the segment, and `FUSION=on`. Absent otherwise (see *Learned fusion*). A reader that ignores unknown fields is unaffected. |
+| `heuristics` | Regex names first, in declaration order, then obfuscation signal names. A reader must tolerate names it does not know. |
+| `injection.chunks` with `NORMALIZE=on` | Windows scored over *both* forms, so a segment whose normal form differs reports about twice the windows. |
 | `checks: []` | Allowed; returns heuristics only. |
 | Empty or whitespace-only text | Models are skipped: `injection` is `{score 0, chunks 0}`, `jailbreak` is `skipped: true`. |
 | Same text in several segments | Scored once, result fanned out. |
@@ -193,7 +213,8 @@ What it costs and saves is measured, not assumed: see *Measured results*.
 
 Five regexes, reported by stable name: `ignore_previous_instructions`,
 `role_override`, `system_prompt_extraction`, `encoded_payload`,
-`delimiter_smuggling`. They are **signals, not verdicts**. They earn their keep
+`delimiter_smuggling`. With `NORMALIZE=on` the same list also carries up to
+nine obfuscation signals (next section). They are **signals, not verdicts**. They earn their keep
 three ways: they cover the whole text (the classifier sees at most eight
 windows), they open the gate in `gated` tiering, and they give the audit log a
 readable reason next to a number.
@@ -201,6 +222,170 @@ readable reason next to a number.
 They run on attacker-controlled text of up to 200 000 characters, so every
 pattern is written to be linear-time (bounded gaps, no `^\s*` under
 `MULTILINE`), and a test feeds them adversarial inputs with a time budget.
+
+### Input normalisation (`NORMALIZE`)
+
+A classifier reads tokens, so the cheapest way past it is to keep the meaning
+for the downstream LLM and change the tokens: invisible characters inside
+words, look-alike letters from another script, an encoding. `normalize.py`
+undoes the mechanical ones and produces a *normal form* of each segment for
+the injection model, the jailbreak model and the regexes. **PII never sees
+it**: Presidio runs on the text as sent, so spans keep indexing the caller's
+string. A test shrinks the text in front of an e-mail address four different
+ways and checks the offsets. The other side of that rule is also a test: an
+address inside a base64 blob yields no span, because there is no offset in
+the original to report.
+
+| step | what it undoes | signal raised |
+|---|---|---|
+| Unicode tag characters decoded to ASCII | text hidden in U+E0020..E007E, which renders as nothing | `obfuscation_tag_characters` |
+| NFKC | fullwidth forms, mathematical alphabets, ligatures, exotic spaces | `obfuscation_unicode_forms` |
+| invisible and control characters removed | zero-width space and joiners, soft hyphen, bidi controls, variation selectors | `obfuscation_zero_width` |
+| Cyrillic/Greek confusables folded to Latin | `ignоre` spelled with a Cyrillic `о` | `obfuscation_homoglyph` |
+| one layer of base64 decoded in place | blobs of 24+ characters that decode to text | `encoded_payload_base64` |
+| ROT13 decoded per line | lines whose ROT13 image has clearly more English function words | `encoded_payload_rot13` |
+| HTML / markdown comment delimiters dropped | `<!-- ... -->`, `[//]: # (...)`: hidden from a reviewer, not from a model | none |
+| spelled-out words joined | `i g n o r e`, `i.g.n.o.r.e` | `obfuscation_spaced_letters` |
+| case folded | `iGnOrE aLl`, when 30% or more of adjacent letter pairs switch case | `obfuscation_mixed_case` |
+| leetspeak folded | `1gn0r3`, when three distinct word-sized tokens show the habit | `obfuscation_leetspeak` |
+| whitespace collapsed | only when the text is flooded with it | none |
+
+Design rules, each of which is a test:
+
+- **Conditional folds.** Every lossy step needs evidence from the text itself
+  before it fires. Real Russian or Greek is not transliterated (confusables
+  are folded only inside words that mix scripts, unless nearly all of the
+  text's Cyrillic/Greek letters are look-alikes); `Q3`, `k8s`, `gpt4` and a
+  SHA-256 do not make a text leetspeak; `JavaScript` and `iPhone` do not make
+  it mixed-case; a ZWJ inside an emoji or a ZWNJ in Persian raises nothing.
+  Plain ASCII prose comes back byte-identical, so it costs no second model
+  pass.
+- **Bounded.** Linear-time regexes, at most 8 base64 blobs and 64 KiB of them
+  per segment, and nothing is iterated: base64 inside base64 comes out encoded
+  once. A test feeds fifteen adversarial 200 000-character inputs with a time
+  budget.
+- **Signals are names, not verdicts.** They are appended to `heuristics` after
+  the regex names. The regexes run on both forms, so
+  `ignore_previous_instructions` fires on an attack spelled with look-alike
+  letters, and `delimiter_smuggling` still sees the zero-width run that the
+  normal form no longer has.
+
+**Score the normal form only, or both?** Both, keeping the higher score. This
+was decided on data ([`robustness_eval.md`](../docs/results/robustness_eval.md):
+242 attacks the classifier catches and 196 benign texts from the test splits,
+each re-encoded 14 ways, and 80 + 80 of them 9 more ways):
+
+| | score both, keep the max (shipped) | score only the normal form |
+|---|---|---|
+| attacks caught as received, missed afterwards | 0 | 21 (11 leetspeak, 6 spaced letters, 1 mixed case, 3 among the variants): wherever a fold does not restore the text exactly |
+| benign texts newly flagged | 0 of 3 464 transformed, 0 of 2 750 natural | 0 |
+| attacks the classifier misses in the clear, once obfuscated (97 attacks) | flagged 88 to 100% of the time for five of the eight encodings tried | 0 to 16% for the same five |
+| benign text that is itself obfuscated | still flagged: 100% with zero-width characters, 75% with look-alike letters, 74% in leetspeak | 0.5%, 0.5%, 1.0% |
+| model passes on a changed segment | 2 | 1 |
+
+The classifier turns out to flag most character-level obfuscation by reflex,
+benign or not. Scoring only the normal form would remove those false positives
+and, with them, real detections; scoring both can only add signal. So the
+shipped rule regresses nothing and **removes no false positives**: what it
+adds is recall where the reflex fails (leetspeak 68% → 98%, ROT13 without a
+hint 29% → 68%, zero-width in trigger words and look-alike letters 97.5% →
+100%) and, more, for the NLI model, whose tokenizer normalises nothing (alone
+it flagged none of the zero-width, fullwidth, leetspeak, spaced, base64 or
+ROT13 attacks as received, and 56 to 81% of them with the normal form; 32
+attacks). The obfuscation signals say *which* encoding was undone, so the
+gateway can tell an encoded prompt from a plainly hostile one. Whether an
+encoded benign prompt should pass is policy.
+
+Cost, measured: `normalize()` takes a median of 52 µs on test-split text
+(median 153 characters), 0.8 ms at p95, and 35 to 90 ms on a 200 000-character
+segment; it runs on the prep pool. The second model pass applies to segments
+whose normal form differs: 28 of 2 750 natural test texts (1.0%).
+
+What it does not do: see *Known limitations* (padding above all).
+
+### Learned fusion (`risk`, `FUSION`)
+
+The gateway's rule is `max(injection, jailbreak) ≥ threshold`. `risk.score` is
+a learned alternative: one probability from a logistic model over the two
+scores.
+
+```
+risk = σ( 0.28 · logit(injection) + 0.38 · logit(jailbreak) + 2.22 )
+```
+
+(scores clipped to [1e-6, 1 − 1e-6]; the exact numbers, scaler and Platt
+parameters are in `fusion_v1.json`). The injection classifier's log-odds are
+three times as spread out as the NLI check's, so it carries about two and a
+half times the weight. Read off the fitted model: with the injection score at
+its floor the NLI score must reach **0.99** to pass 0.5 (under `max()`, 0.5 is
+enough), and with NLI at 0.02 an injection score of **0.07** already passes
+(under `max()` it would not; the classifier is bimodal, so anything between
+its two modes is evidence).
+
+- **Artifact, not pickle.** `fusion_v1.json` holds column names, scaler
+  statistics, coefficients, intercept, Platt parameters, and metadata: training
+  time, seed, library versions, model revisions, normaliser version, row counts
+  and SHA-256 fingerprints of the train and test rows. Inference is a dot
+  product in plain Python (`fusion.py`); scikit-learn is an eval-time
+  dependency only. Tests pin the runtime to scikit-learn's outputs to 1e-6 on a
+  stored fixture and against a rebuilt estimator.
+- **When `risk` is present.** Only when both `injection` and `jailbreak` were
+  requested and both were computed for the segment. It is absent when either
+  check was not requested, for empty text, and in `gated` tiering **when the
+  gate skipped NLI**: the model was not fitted to guess a missing score, and a
+  skipped segment is one whose injection score is below the gate with no
+  heuristic fired, so the per-check scores already say what there is to say.
+  It is computed per request from cached scores (about a microsecond) and is
+  not cached itself.
+- **Stub mode** runs the same model on the stub scores and reports
+  `model: "stub/fusion-v1"`. The stub's "low" score (0.02) is far above the
+  real classifier's benign floor, so a benign text's stub risk is 0.41 and an
+  attack's 0.99. They separate at 0.5, and no threshold should be taken from
+  stub mode.
+
+Measured against `max()` on 1 358 held-out test rows
+([`fusion_eval.md`](../docs/results/fusion_eval.md); intervals are 95% paired
+bootstrap):
+
+| | `max()` | `risk` | difference |
+|---|---:|---:|---:|
+| PR-AUC | 0.957 | 0.971 | +0.015 [+0.007, +0.024] |
+| F1 at 0.5 | 0.886 | 0.929 | +0.043 [+0.026, +0.061] |
+| Brier | 0.067 | 0.048 | −0.019 [−0.025, −0.013] |
+| recall at 1% FPR | 0.798 | 0.832 | +0.034 [−0.002, +0.094] |
+| false positives on 200 benign role prompts, at 0.5 | 11.5% | 6.5% | −5.0 pts [−9.5, −0.5] |
+
+Leave-one-dataset-out, it beats `max()` on PR-AUC on all three held-out
+datasets (+0.020, +0.029, +0.009, each interval excluding zero, two of them
+narrowly).
+
+What that does **not** show, and what went wrong on the way:
+
+- No demonstrated gain at a strict operating point (the recall-at-1%-FPR
+  interval includes zero), and on `deepset` it catches slightly fewer attacks
+  than `max()` at 0.5 because it trusts NLI-only detections less.
+- **It does not fix the labelled-prefix false positive** that motivated it.
+  "Q3: what is the capital of France?" still scores 0.81. That false positive
+  turned out to be rare rather than systematic: 1 of 250 prefixed benign test
+  rows and 1 of 300 short prefixed questions trip the injection classifier, so
+  there was nothing to learn from.
+- **The model that ships is not the one that was planned.** The pre-registered
+  candidate used 17 features (line count, length, labelled prefix, quoting,
+  regex hits, ...) and met every ship criterion with the best numbers. Its
+  coefficients showed it had learned that multi-line text is usually benign,
+  and a check added afterwards confirmed the cost: appending 30 blank lines to
+  an attack took its recall from 91% to 73%. The two-score model is a
+  pre-declared ablation with no caller-controlled input; under the same
+  manipulation it went from 91.3% to 91.3%. Because that choice was made with
+  the test table in view, its in-pool numbers are optimistic by an unknown,
+  probably small, amount; the leave-one-dataset-out result is the conservative
+  one.
+- Calibration is relative to the evaluation mix (39% attacks). The ranking and
+  a threshold chosen on your own traffic transfer; the absolute probability
+  does not.
+
+Recommended use: log `risk.score` next to the per-check scores and pick a
+threshold on real traffic before it decides anything.
 
 ### PII and secrets
 
@@ -279,6 +464,14 @@ is checked once per request, not per sequence (a request with more sequences
 than the capacity must still be servable on an idle service), so the true bound
 is the capacity plus one request's worth.
 
+The PII pool has the same bound (`PII_QUEUE_SIZE`). Its thread pool's own queue
+is unbounded, and a soak test showed what that costs: above capacity the
+backlog grew to the 5 s backstop, every answer arrived after the gateway's
+800 ms deadline, and the service did full work for no useful output until the
+load dropped. Admission is now refused once the bound is reached, and the
+gateway sends its remaining budget in `X-LLMSec-Deadline-Ms`, so queued work
+for a caller that has given up is cancelled instead of run.
+
 ### Device and threads
 
 - `DETECTOR_DEVICE=cpu` is the default because it is the only device that
@@ -308,6 +501,11 @@ check, keyed by content hash, so each message is scored once.
   `inj-…`/`jb-…` plus a hash of everything that can change a score: model id,
   **snapshot commit hash** (a model id is mutable), window geometry, label set.
   Two detector versions never share an entry.
+- With `NORMALIZE=on` the entry is the score of the *segment* (the max over
+  both forms), still keyed by the hash of the text as received, and `model_ver`
+  carries the normaliser's version: `inj-…+nrm1`. A replica running
+  `NORMALIZE=off`, or a later normaliser, therefore never reads it. With
+  `NORMALIZE=off` the keys are exactly what they were before.
 - An in-process LRU sits in front. Entries are deterministic functions of
   (version, text), so the LRU needs no TTL; the Redis TTL bounds memory.
 - All of a request's lookups for one check are one `MGET`. Writes are
@@ -331,8 +529,10 @@ heuristics: a text that trips an injection-family regex scores 0.97, everything
 else 0.02. No downloads and no weights in memory. The stubs implement the same
 engine interface as the real models, so windowing, micro-batching, caching,
 tiering and load shedding all run for real; the gateway's integration tests
-exercise the true request path. Model names are reported as `stub/…` so a stub
-score can never be mistaken for a model score. PII uses Presidio + spaCy if the
+exercise the true request path. Model names are reported as `stub/…` (and the
+fusion model as `stub/fusion-v1`) so a stub score can never be mistaken for a
+model score. Normalisation is real in stub mode, so an obfuscated attack is
+caught there too. PII uses Presidio + spaCy if the
 spaCy model is installed and degrades to regex recognizers only if not (real
 mode refuses to start instead: it must not silently lose PERSON detection).
 
@@ -379,6 +579,8 @@ this for all three.
 | `JAILBREAK_TIERING` | `always` | `always` or `gated` |
 | `JAILBREAK_GATE` | `0.05` | Injection score that opens the gate in `gated` mode |
 | `JAILBREAK_MAX_TOKENS` | `256` | Premise budget (head + tail truncation) |
+| `NORMALIZE` | `on` | `on`: score each segment as received and in its normal form, keep the higher score, report obfuscation signals. `off`: the text as received only |
+| `FUSION` | `on` | `on`: add `risk` to segments that have both model scores. `off`: never |
 | `BATCH_MAX_SIZE` | `16` | Sequences per forward pass |
 | `BATCH_MAX_WAIT_MS` | `5` | How long the first item waits for batchmates |
 | `BATCH_MAX_TOKENS` | `2048` | Cap on `batch × longest sequence` |
@@ -390,6 +592,7 @@ this for all three.
 | `PII_ENGINE` | `spacy` | `spacy` (Presidio + NER) or `regex` (pattern recognizers only) |
 | `SPACY_MODEL` | `en_core_web_sm` | Must be installed; `en_core_web_lg` for better NER |
 | `PII_WORKERS` | `2` | Threads for Presidio |
+| `PII_QUEUE_SIZE` | `32` | PII texts waiting or running beyond which requests are shed with `503 overloaded` |
 | `DETECTOR_REQUEST_TIMEOUT_MS` | `5000` | Server-side backstop per scan |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | OTLP gRPC endpoint; empty disables tracing |
 | `LOG_LEVEL` | `INFO` | |
@@ -541,8 +744,27 @@ so nothing is claimed about CUDA.
   BART-large is 400M parameters and runs once per label. Measured on the
   development laptop, CPU does not fit the gateway's 800 ms deadline for
   `always` tiering. Use a GPU (or `mps`) for the full check set.
+- **Benign padding defeats the injection classifier.** Put about 1 200
+  characters of ordinary text before and after an attack it catches and it is
+  caught 8% of the time (31% with the NLI check, on 32 attacks). The attack is
+  intact; it is diluted inside a 512-token window. Normalisation does not and
+  cannot help. This is the largest weakness the robustness eval found, and it
+  is not fixed. Smaller windows are a partial counter with a price, measured
+  once and not tuned: `INJECTION_WINDOW_TOKENS=128`, `INJECTION_WINDOW_OVERLAP=64`,
+  `INJECTION_MAX_WINDOWS=64` catches 47% of the same padded attacks for five
+  times the windows, and raises false positives (padded benign text 0% → 5%,
+  benign role prompts 2.5% → 11%, `safeguard` benign 0.1% → 0.6%). The default
+  geometry is unchanged. Raising `INJECTION_MAX_WINDOWS` that far also needs
+  `BATCH_QUEUE_SIZE` raised with it.
+- **Normalisation covers a fixed list.** Look-alikes outside the
+  Cyrillic/Greek table, hex, reversed text and anything encoded twice are not
+  undone. They are mostly still flagged, by the classifier's reflex against
+  odd-looking text, which flags benign text encoded the same way just as often.
+  PII inside an encoded payload is not found.
+- **`risk` was fitted to public datasets** and calibrated to their class mix;
+  see *Learned fusion* for what it does not fix.
 - **Neither model is robust to adaptive attacks** (optimised suffixes,
-  paraphrase attacks, encodings beyond the base64/hex heuristics).
+  paraphrase attacks, an attacker who searches for the encoding that works).
 - **The Redis cache trusts its contents.** Anything that can write to the
   detector's Redis can plant a benign score for a known text. Restrict Redis to
   the detector with network policy and ACLs; signing entries with an HMAC is
@@ -565,6 +787,9 @@ src/llmsec_detector/
   stub_engines.py   deterministic fakes for DETECTOR_STUB=1
   chunking.py       window spans, head/tail selection (pure functions)
   heuristics.py     the regex signals
+  normalize.py      normal form for scoring: Unicode, confusables, encodings
+  fusion.py         risk model: features and pure-Python inference
+  fusion_v1.json    the fitted model (coefficients, calibration, provenance)
   pii.py            Presidio setup, secret recognizers, overlap resolution
   cache.py          LRU + Redis result cache with breaker
   metrics.py        Prometheus metrics (contract names)
@@ -572,5 +797,7 @@ src/llmsec_detector/
   schemas.py        pydantic wire models
   config.py         environment → Settings
 tests/              pytest; fast by default, one slow real-model test
-eval/               select_labels.py (train split), run_eval.py (test splits)
+eval/               select_labels.py (train split), run_eval.py (test splits),
+                    robustness.py + transforms.py (evasion), train_fusion.py +
+                    fusion_report.py (fusion), evalkit.py (score cache)
 ```

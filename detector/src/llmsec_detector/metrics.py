@@ -44,6 +44,11 @@ BATCH_SIZE = Histogram(
     ["model"],
     buckets=(1, 2, 4, 8, 16, 32, 64),
 )
+SHED = Counter(
+    "llmsec_detector_shed_total",
+    "Requests refused at admission because a work queue was full.",
+    ["queue"],
+)
 CACHE = Counter(
     "llmsec_detector_cache_total",
     "Result cache lookups per segment: hit_local, hit_redis or miss.",

@@ -52,6 +52,9 @@ class Settings:
     jailbreak_gate: float
     jailbreak_max_tokens: int
 
+    normalize: bool
+    fusion: bool
+
     batch_max_size: int
     batch_max_wait_ms: float
     batch_max_tokens: int
@@ -65,6 +68,7 @@ class Settings:
     pii_engine: PiiEngine
     spacy_model: str
     pii_workers: int
+    pii_queue_size: int
 
     request_timeout_ms: float
     otlp_endpoint: str
@@ -97,6 +101,14 @@ class Settings:
                 raise ConfigError(f"{name}={value} must be >= {minimum}")
             return value
 
+        def switch(name: str, default: bool) -> bool:
+            raw = s(name, "on" if default else "off").lower()
+            if raw in {"on", "1", "true", "yes"}:
+                return True
+            if raw in {"off", "0", "false", "no"}:
+                return False
+            raise ConfigError(f"{name}={raw!r} must be on or off")
+
         def choice[T: str](name: str, default: T, allowed: tuple[T, ...]) -> T:
             raw = s(name, default).lower()
             for option in allowed:
@@ -118,6 +130,8 @@ class Settings:
             jailbreak_tiering=choice("JAILBREAK_TIERING", "always", ("always", "gated")),
             jailbreak_gate=f("JAILBREAK_GATE", 0.05),
             jailbreak_max_tokens=i("JAILBREAK_MAX_TOKENS", 256, minimum=16),
+            normalize=switch("NORMALIZE", True),
+            fusion=switch("FUSION", True),
             batch_max_size=i("BATCH_MAX_SIZE", 16),
             batch_max_wait_ms=f("BATCH_MAX_WAIT_MS", 5.0),
             batch_max_tokens=i("BATCH_MAX_TOKENS", 2048, minimum=16),
@@ -129,6 +143,7 @@ class Settings:
             pii_engine=choice("PII_ENGINE", "spacy", ("spacy", "regex")),
             spacy_model=s("SPACY_MODEL", "en_core_web_sm"),
             pii_workers=i("PII_WORKERS", 2),
+            pii_queue_size=i("PII_QUEUE_SIZE", 32),
             request_timeout_ms=f("DETECTOR_REQUEST_TIMEOUT_MS", 5000.0, minimum=1.0),
             otlp_endpoint=s("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
             log_level=s("LOG_LEVEL", "INFO").upper(),

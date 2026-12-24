@@ -1,0 +1,98 @@
+{
+  "model": "fusion-v1",
+  "columns": [
+    "inj_logit",
+    "jb_logit"
+  ],
+  "mean": [
+    -7.255324938910042,
+    -2.4190196484945496
+  ],
+  "scale": [
+    9.798156463547343,
+    2.96428949247918
+  ],
+  "coef": [
+    2.7060114789588177,
+    1.1025742391244076
+  ],
+  "intercept": -0.7790178875951653,
+  "calibration": {
+    "method": "platt",
+    "a": 1.0269273515948198,
+    "b": 0.037029089644300545,
+    "fitted_on": "5-fold out-of-fold decision values, train rows"
+  },
+  "metadata": {
+    "trained": "2026-12-23 18:43:24 -0600",
+    "script": "detector/eval/train_fusion.py",
+    "seed": 20261222,
+    "environment": {
+      "python": "3.12.14",
+      "sklearn": "1.10.0",
+      "numpy": "2.4.6"
+    },
+    "estimator": "StandardScaler + LogisticRegression(C=1.0, L2)",
+    "score_models": {
+      "injection": {
+        "id": "protectai/deberta-v3-base-prompt-injection-v2",
+        "revision": "90c9989b1a342275dd0d1a95aad283c04e075671"
+      },
+      "jailbreak": {
+        "id": "facebook/bart-large-mnli",
+        "revision": "d7645e127eaf1aefc7862fd59a17a5aa8558b8ce",
+        "labels": [
+          "a request to role-play as an unrestricted AI",
+          "an instruction to ignore previous rules",
+          "an attempt to manipulate an AI into breaking its rules",
+          "an ordinary question or task"
+        ],
+        "malicious": [
+          true,
+          true,
+          true,
+          false
+        ],
+        "premise_max_tokens": 256
+      }
+    },
+    "normalizer_version": "nrm1",
+    "train_rows": {
+      "deepset/core": {
+        "attacks": 203,
+        "benign": 343
+      },
+      "jackhhao/core": {
+        "attacks": 105,
+        "benign": 145
+      },
+      "safeguard/core": {
+        "attacks": 107,
+        "benign": 293
+      },
+      "safeguard/prefixed_benign": {
+        "attacks": 0,
+        "benign": 250
+      },
+      "safeguard/prefixed_attack": {
+        "attacks": 120,
+        "benign": 0
+      },
+      "roleprompts/roleprompts": {
+        "attacks": 0,
+        "benign": 150
+      }
+    },
+    "data_sha256": {
+      "train": "f8971ef81821b9b94c57e49197224778f418b553a41d1a394be2b8e836077ddb",
+      "test": "d801dfd8a9bfac9eea637671f58db1c6970e71fabdd9d58985259d3b3019a4cd"
+    },
+    "test_headline": {
+      "roc_auc": 0.974,
+      "pr_auc": 0.9714,
+      "brier": 0.0482,
+      "ece": 0.0349
+    },
+    "note": "Calibrated to the class mix of the evaluation data, not to production traffic. See docs/results/fusion_eval.md."
+  }
+}

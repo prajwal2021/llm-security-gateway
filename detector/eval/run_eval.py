@@ -163,7 +163,17 @@ def make_runtime(device: str, **overrides: str):
     from llmsec_detector.config import Settings
     from llmsec_detector.runtime import Runtime, load_engines
 
-    env = {"DETECTOR_DEVICE": device, "CACHE_LRU_SIZE": "0", "LOG_LEVEL": "WARNING", **overrides}
+    # NORMALIZE and FUSION are off: this report measures the two models on the
+    # text as received. Normalisation and fusion have their own evaluations
+    # (eval/robustness.py, eval/train_fusion.py).
+    env = {
+        "DETECTOR_DEVICE": device,
+        "CACHE_LRU_SIZE": "0",
+        "LOG_LEVEL": "WARNING",
+        "NORMALIZE": "off",
+        "FUSION": "off",
+        **overrides,
+    }
     settings = Settings.from_env(env)
     return settings, Runtime(settings, load_engines(settings))
 
@@ -204,7 +214,7 @@ async def stage_accuracy(device: str, only: set[str] | None) -> dict[str, Any]:
         if key in NLI_SUBSAMPLE and len(texts) > NLI_SUBSAMPLE[key]:
             nli_index = sorted(rng.sample(nli_index, NLI_SUBSAMPLE[key]))
         jailbreak = await bounded_gather(
-            [lambda i=i: scanner.jailbreak.score(texts[i]) for i in nli_index], concurrency=16
+            [lambda t=texts[i]: scanner.jailbreak.score(t) for i in nli_index], concurrency=16
         )
         out["datasets"][key] = {
             "hub": d["hub"],
@@ -1105,10 +1115,10 @@ async def stage_device_agreement(n: int) -> dict[str, Any]:
         for batcher in runtime.batchers.values():
             batcher.start()
         inj = await bounded_gather(
-            [lambda t=t: runtime.scanner.injection.score(t) for t in texts], 8
+            [lambda t=t, rt=runtime: rt.scanner.injection.score(t) for t in texts], 8
         )
         jb = await bounded_gather(
-            [lambda t=t: runtime.scanner.jailbreak.score(t) for t in texts], 8
+            [lambda t=t, rt=runtime: rt.scanner.jailbreak.score(t) for t in texts], 8
         )
         scores[device] = [s.score for s in inj] + [s.score for s in jb]
         await runtime.close()

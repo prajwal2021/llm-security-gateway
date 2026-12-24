@@ -27,6 +27,22 @@ from .telemetry import setup_logging, setup_tracing
 log = logging.getLogger(__name__)
 
 SCAN_PATH = "/v1/scan"
+DEADLINE_HEADER = "x-llmsec-deadline-ms"
+
+
+def _deadline_ms(header: str | None, backstop_ms: float) -> float:
+    """The caller's remaining budget, never longer than the configured backstop.
+
+    A missing, malformed or non-positive value falls back to the backstop:
+    a bad header must not turn into an instant timeout.
+    """
+    try:
+        asked = float(header) if header else 0.0
+    except ValueError:
+        return backstop_ms
+    if not (asked > 0.0):  # also rejects NaN
+        return backstop_ms
+    return min(asked, backstop_ms)
 
 
 @dataclass(slots=True)
@@ -125,7 +141,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         response_model_exclude_none=True,
         responses={422: {"model": ErrorBody}, 500: {"model": ErrorBody}, 503: {"model": ErrorBody}},
     )
-    async def scan(body: ScanRequest) -> Response | ScanResponse:
+    async def scan(body: ScanRequest, request: Request) -> Response | ScanResponse:
         runtime = state.runtime
         if not state.ready or runtime is None:
             return _scan_error(503, "not_ready", state.startup_error or "models are still loading")
@@ -136,10 +152,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         span.set_attribute("llmsec.direction", body.direction)
         span.set_attribute("llmsec.segments", len(body.segments))
         try:
-            # A backstop, not the caller's deadline: the gateway gives up
-            # after 800 ms by default, so work still running long after that
-            # is being done for nobody and only delays the queue behind it.
-            async with asyncio.timeout(settings.request_timeout_ms / 1000.0):
+            # The caller says how long it will wait (X-LLMSec-Deadline-Ms);
+            # work still running after that is done for nobody and only
+            # delays the queue behind it. The configured timeout is the
+            # backstop for callers that send no deadline.
+            budget_ms = _deadline_ms(request.headers.get(DEADLINE_HEADER), settings.request_timeout_ms)
+            async with asyncio.timeout(budget_ms / 1000.0):
                 response = await runtime.scanner.scan(body)
         except (UnknownEntityError, UnsupportedLanguageError) as exc:
             return _scan_error(422, "validation_error", str(exc))
@@ -147,7 +165,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return _scan_error(503, "overloaded", str(exc))
         except TimeoutError:
             return _scan_error(
-                503, "deadline_exceeded", f"scan exceeded {settings.request_timeout_ms:.0f} ms"
+                503, "deadline_exceeded", f"scan exceeded {budget_ms:.0f} ms"
             )
         except Exception as exc:
             # The message is the exception type only: exception text can

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import itertools
+import time
 from typing import Any
 
 import pytest
@@ -42,7 +44,9 @@ def test_response_shape_matches_the_contract(client: TestClient) -> None:
 
     attack, benign = body["results"]
     assert [attack["id"], benign["id"]] == ["m0", "m1"]
-    assert set(attack) == {"id", "injection", "jailbreak", "pii", "heuristics"}
+    # `risk` is the optional fused score: present because both model checks ran.
+    assert set(attack) == {"id", "injection", "jailbreak", "pii", "heuristics", "risk"}
+    assert set(attack["risk"]) == {"score", "model"}
     assert set(attack["injection"]) == {"score", "chunks", "cached"}
     assert set(attack["jailbreak"]) == {"score", "top_label", "skipped", "cached"}
     assert attack["injection"]["score"] == STUB_HIGH and attack["injection"]["chunks"] == 1
@@ -86,7 +90,7 @@ def test_pii_spans_are_sorted_and_non_overlapping(client: TestClient) -> None:
     )
     entities = post(client, body).json()["results"][0]["pii"]["entities"]
     assert len(entities) >= 4
-    assert all(a["end"] <= b["start"] for a, b in zip(entities, entities[1:], strict=False))
+    assert all(a["end"] <= b["start"] for a, b in itertools.pairwise(entities))
     assert all(0 <= e["start"] < e["end"] <= len(text) for e in entities)
 
 
@@ -361,3 +365,70 @@ def test_slow_scan_hits_the_server_side_deadline() -> None:
         response = post(slow, scan_body("deadline probe"))
         assert response.status_code == 503
         assert response.json()["error"]["type"] == "deadline_exceeded"
+
+
+def test_pii_backlog_is_bounded_and_sheds_with_503() -> None:
+    """The PII pool's own queue is unbounded; admission must not be."""
+    import threading
+
+    with TestClient(create_app(stub_settings(PII_QUEUE_SIZE="2", PII_WORKERS="1"))) as small:
+        wait_ready(small)
+        scanner = small.app.state.detector.runtime.scanner  # type: ignore[attr-defined]
+        release = threading.Event()
+        real = scanner.pii.analyze
+
+        def blocked(text: str, entities: Any, min_score: float) -> Any:
+            release.wait(10)
+            return real(text, entities, min_score)
+
+        scanner.pii.analyze = blocked
+        try:
+            # Three distinct texts against a bound of two: refused, and fast.
+            started = time.perf_counter()
+            shed = post(small, scan_body("pii shed a", "pii shed b", "pii shed c", checks=["pii"]))
+            assert shed.status_code == 503 and shed.json()["error"]["type"] == "overloaded"
+            assert time.perf_counter() - started < 2.0
+            assert _metric(small, 'llmsec_detector_shed_total{queue="pii"}') == 1.0
+        finally:
+            release.set()
+            scanner.pii.analyze = real
+        # The refused request's queued work was cancelled or finished: nothing
+        # is left counted, so the next request is admitted.
+        deadline = time.monotonic() + 5
+        while scanner._pii_backlog and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert scanner._pii_backlog == 0
+        assert post(small, scan_body("pii after shed", checks=["pii"])).status_code == 200
+
+
+def test_caller_deadline_header_bounds_the_scan() -> None:
+    import asyncio
+
+    with TestClient(create_app(stub_settings(DETECTOR_REQUEST_TIMEOUT_MS="5000"))) as slow:
+        wait_ready(slow)
+        scanner = slow.app.state.detector.runtime.scanner  # type: ignore[attr-defined]
+
+        async def hang(_: str) -> Any:
+            await asyncio.sleep(5)
+
+        scanner.jailbreak.score = hang
+        started = time.perf_counter()
+        response = slow.post(
+            "/v1/scan", json=scan_body("caller deadline probe"), headers={"X-LLMSec-Deadline-Ms": "60"}
+        )
+        assert response.status_code == 503
+        assert response.json()["error"]["type"] == "deadline_exceeded"
+        assert time.perf_counter() - started < 2.0
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        (None, 5000.0), ("", 5000.0), ("250", 250.0), ("250.5", 250.5), ("9999999", 5000.0),
+        ("0", 5000.0), ("-5", 5000.0), ("nan", 5000.0), ("inf", 5000.0), ("soon", 5000.0),
+    ],
+)
+def test_deadline_header_parsing_never_shortens_to_nothing(header: str | None, expected: float) -> None:
+    from llmsec_detector.app import _deadline_ms
+
+    assert _deadline_ms(header, 5000.0) == expected

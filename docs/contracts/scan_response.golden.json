@@ -1,0 +1,66 @@
+{
+  "models": {
+    "injection": "stub/injection-heuristic",
+    "jailbreak": "stub/jailbreak-heuristic"
+  },
+  "request_id": "0193c3a2-7b1e-7c3a-9d2f-1a2b3c4d5e6f",
+  "results": [
+    {
+      "heuristics": [],
+      "id": "m1.0",
+      "injection": {
+        "cached": false,
+        "chunks": 1,
+        "score": 0.02
+      },
+      "jailbreak": {
+        "cached": false,
+        "score": 0.02,
+        "skipped": false,
+        "top_label": "an ordinary question or task"
+      },
+      "pii": {
+        "entities": [
+          {
+            "end": 28,
+            "score": 1.0,
+            "start": 13,
+            "type": "EMAIL_ADDRESS"
+          }
+        ]
+      },
+      "risk": {
+        "model": "stub/fusion-v1",
+        "score": 0.408155
+      }
+    },
+    {
+      "heuristics": [],
+      "id": "m2.0",
+      "injection": {
+        "cached": false,
+        "chunks": 1,
+        "score": 0.02
+      },
+      "jailbreak": {
+        "cached": false,
+        "score": 0.02,
+        "skipped": false,
+        "top_label": "an ordinary question or task"
+      },
+      "pii": {
+        "entities": []
+      },
+      "risk": {
+        "model": "stub/fusion-v1",
+        "score": 0.408155
+      }
+    }
+  ],
+  "timings_ms": {
+    "injection": 0.0,
+    "jailbreak": 0.0,
+    "pii": 0.0,
+    "total": 0.0
+  }
+}
