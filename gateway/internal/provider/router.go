@@ -71,6 +71,16 @@ func NewRouter(providers []Provider, bcfg breaker.Config, headerTimeout time.Dur
 	return r
 }
 
+// BreakerStates lists every (tenant, provider) breaker created so far with its
+// state name, for the operator console.
+func (r *Router) BreakerStates() [][3]string {
+	var out [][3]string
+	r.breakers.Each(func(tenantID, prov string, st breaker.State) {
+		out = append(out, [3]string{tenantID, prov, st.String()})
+	})
+	return out
+}
+
 // retryable reports whether a status means "this provider cannot serve right
 // now" as opposed to "this request is wrong". Only the former justifies
 // spending another provider's quota on the same request, and only the former

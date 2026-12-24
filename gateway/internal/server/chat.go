@@ -22,6 +22,7 @@ import (
 
 	"github.com/llm-security-gateway/gateway/internal/audit"
 	"github.com/llm-security-gateway/gateway/internal/auth"
+	"github.com/llm-security-gateway/gateway/internal/console"
 	"github.com/llm-security-gateway/gateway/internal/events"
 	"github.com/llm-security-gateway/gateway/internal/guard"
 	"github.com/llm-security-gateway/gateway/internal/oai"
@@ -440,6 +441,7 @@ func (rs *reqState) finish() {
 			ev.LatencyMS.UpstreamTTFB = ms(rs.res.TTFB)
 		}
 		s.Events.Publish(rs.ctx, ev)
+		s.Console.Record(&console.Record{Interaction: ev, RiskScore: v.RiskScore, Flags: v.Flags, PolicyVersion: rs.t.PolicyVersion})
 
 		if s.Audit != nil {
 			payload, _ := json.Marshal(completionRecord{

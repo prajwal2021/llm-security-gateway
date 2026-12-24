@@ -55,7 +55,7 @@ session's health state, which the gateway reads with a single `HGET`.
 
 | Component | Stack | What it does |
 |---|---|---|
-| [`gateway/`](gateway) | Go 1.27, Fiber, franz-go, pgx | Auth, HMAC signing, rate limit, policy, PII vault, stream filter, failover, audit, events |
+| [`gateway/`](gateway) | Go 1.27, Fiber, franz-go, pgx | Auth, HMAC signing, rate limit, policy, PII vault, stream filter, failover, audit, events, operator console |
 | [`detector/`](detector) | Python, FastAPI, PyTorch, Presidio | Injection / jailbreak scores and PII spans, with dynamic micro-batching and a content-hash cache |
 | [`workers/`](workers) | Python, confluent-kafka, Celery | Kafka → ClickHouse and scorer fan-out; toxicity, groundedness, relevance, session drift |
 | [`deploy/`](deploy) | Compose, Kubernetes, Railway | Local stack, production manifests (HPA, PDB, NetworkPolicy, KEDA), hosted demo |
@@ -299,7 +299,32 @@ make fuzz      # fuzz the stream filter, PII vault and request parser
 Without Docker, `scripts/local-native.sh` runs the gateway, detector and mock
 upstreams against a local Postgres and Redis.
 
-Grafana is on `:3000`, Jaeger on `:16686`, Prometheus on `:9090`.
+The operator console is at <http://localhost:9100/console/>, Grafana on
+`:3000`, Jaeger on `:16686`, Prometheus on `:9090`.
+
+## Console
+
+A web console built into the gateway shows what it is deciding and why.
+
+![The playground: an attack blocked, with scores against the tenant's thresholds](docs/images/console_playground.png)
+
+| Page | What it is for |
+|---|---|
+| Overview | The last five minutes live: decisions per ten seconds, why requests were blocked, a feed of requests as they finish, dependency health |
+| Playground | Send a request as any demo tenant through the public endpoint and see the verdict, both classifier scores against that tenant's thresholds, the fused risk score, what was found, what the model was actually sent after redaction, a timing breakdown, upstream attempts, session health, and the asynchronous scores when they arrive |
+| Requests | The most recent 500 requests, filterable, each opening the same analysis |
+| Tenants & policy | Every tenant's policy, including a shadow policy where one is being evaluated |
+| Audit log | The hash chain, one-click verification from genesis, signed tree heads, and an inclusion proof for any record |
+| System | Dependencies, circuit breakers per tenant and provider, open requests |
+
+It is served on the **admin listener** (the port that carries `/metrics` and
+pprof), never on the public one, and only when `CONSOLE=on`, which Compose
+sets and the Kubernetes manifests do not. It shows prompt and response text as
+the event stream already carries it, after redaction; raw PII and vault values
+never reach it. The playground forwards to the public listener with the chosen
+tenant's key, so a request sent from it takes exactly the path a customer's
+does. Demo keys are offered only where the demo tenants are seeded; real keys
+are stored as hashes and cannot be shown.
 
 ### Demo tenants
 
@@ -329,18 +354,21 @@ scripts/      demo walkthrough, benchmark, dashboard generator
 
 ## Video walkthrough
 
-[`video/`](video) builds a 21-minute narrated walkthrough: the pitch, a demo
-with real output from the hosted deployment, the architecture, the design
-choices, the test campaign, the model evaluation and eight interview questions.
-It is generated from [`video/scenes.py`](video/scenes.py) (slides and
-narration in one file), so it can be corrected and re-rendered:
+[`video/`](video) records a narrated walkthrough as a real screen recording:
+the console under live traffic, attacks blocked in the playground, a provider
+and then the detector killed on camera, Grafana and a cross-service trace,
+followed by animated sections on the architecture, the test campaign, the
+model evaluation and eight interview questions. The browser is driven by a
+script ([`video/tour.py`](video/tour.py) holds every action and its narration),
+so it can be corrected and recorded again:
 
 ```bash
-python3 video/build.py      # writes video/out/llm-security-gateway.mp4, .srt and chapters.txt
+make up                     # real models; the console must be reachable on :9100
+python3 video/record.py     # writes video/out/llm-security-gateway.mp4, .srt and chapters.txt
 ```
 
-Narration uses ElevenLabs when `ELEVENLABS_API_KEY` is set and the macOS
-system voice otherwise. Needs `ffmpeg` and Python `playwright` with Chromium.
+Narration uses ElevenLabs when `ELEVENLABS_API_KEY` is set and a macOS system
+voice otherwise. Needs `ffmpeg` and Python `playwright` with Chromium.
 
 ## Limitations
 

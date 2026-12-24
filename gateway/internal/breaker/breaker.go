@@ -19,6 +19,7 @@ package breaker
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"time"
 )
@@ -281,6 +282,15 @@ type Set struct {
 // NewSet builds a breaker set. onChange may be nil.
 func NewSet(cfg Config, onChange func(tenant, provider string, from, to State)) *Set {
 	return &Set{cfg: cfg, onChange: onChange}
+}
+
+// Each calls fn for every breaker created so far.
+func (s *Set) Each(fn func(tenant, provider string, state State)) {
+	s.m.Range(func(k, v any) bool {
+		tenant, provider, _ := strings.Cut(k.(string), "\x00")
+		fn(tenant, provider, v.(*Breaker).State())
+		return true
+	})
 }
 
 // Get returns the breaker for a (tenant, provider) pair.

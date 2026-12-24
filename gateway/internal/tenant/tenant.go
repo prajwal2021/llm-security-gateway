@@ -285,5 +285,16 @@ func (s *Store) Lookup(apiKey string) (*Tenant, bool) {
 	return t, ok
 }
 
+// All returns the loaded tenants in no particular order. The slice is the
+// caller's; the tenants are shared and must not be modified.
+func (s *Store) All() []*Tenant {
+	snap := s.snap.Load()
+	out := make([]*Tenant, 0, len(snap.byID))
+	for _, t := range snap.byID {
+		out = append(out, t)
+	}
+	return out
+}
+
 // Len returns the number of loaded tenants.
 func (s *Store) Len() int { return len(s.snap.Load().byID) }

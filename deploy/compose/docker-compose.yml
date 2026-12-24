@@ -43,6 +43,9 @@ services:
       DETECTOR_TIMEOUT: ${DETECTOR_TIMEOUT:-3s}
       # Ed25519 seed for audit tree heads (64 hex chars). This default is public: development only.
       AUDIT_SIGNING_KEY: ${AUDIT_SIGNING_KEY:-000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f}
+      # Operator console at http://localhost:9100/console/ (admin listener only).
+      CONSOLE: "on"
+      CLICKHOUSE_URL: http://clickhouse:8123
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     volumes:

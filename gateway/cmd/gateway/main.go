@@ -6,11 +6,14 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"encoding/hex"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +23,7 @@ import (
 	"github.com/llm-security-gateway/gateway/internal/audit"
 	"github.com/llm-security-gateway/gateway/internal/breaker"
 	"github.com/llm-security-gateway/gateway/internal/config"
+	"github.com/llm-security-gateway/gateway/internal/console"
 	"github.com/llm-security-gateway/gateway/internal/events"
 	"github.com/llm-security-gateway/gateway/internal/guard"
 	"github.com/llm-security-gateway/gateway/internal/migrate"
@@ -58,6 +62,7 @@ func run(log *slog.Logger) error {
 	var (
 		loader     tenant.Loader = tenant.StaticLoader{Tenants: cfg.File.Tenants}
 		auditStore audit.Store   = audit.NewMemStore()
+		dbPool     *pgxpool.Pool // nil without DATABASE_URL
 	)
 	if cfg.DatabaseURL != "" {
 		pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
@@ -65,6 +70,7 @@ func run(log *slog.Logger) error {
 			return err
 		}
 		defer pool.Close()
+		dbPool = pool
 		if cfg.MigrateOnStart {
 			applied, err := migrateWithRetry(ctx, pool, cfg.SeedDemo, log)
 			if err != nil {
@@ -169,7 +175,46 @@ func run(log *slog.Logger) error {
 	}
 	sort.Strings(models)
 
-	srv := server.New(server.Deps{
+	// Operator console, on the admin listener. Off unless asked for: it shows
+	// redacted prompt text and tenant policy to whoever can reach that port.
+	var (
+		srv *server.Server
+		con *console.Console
+	)
+	router := provider.NewRouter(providers, breaker.Config{}, cfg.HeaderTimeout)
+	if os.Getenv("CONSOLE") == "on" {
+		opts := console.Options{
+			Tenants: tenants, Pool: dbPool, ClickHouse: os.Getenv("CLICKHOUSE_URL"), Version: "dev",
+			GatewayURL: "http://127.0.0.1" + cfg.ListenAddr[strings.LastIndex(cfg.ListenAddr, ":"):],
+			DepStatus:  func() map[string]string { return srv.DepStatus() },
+			Inflight:   func() map[string]int64 { return srv.InflightCounts() },
+			Breakers: func() []console.Breaker {
+				var out []console.Breaker
+				for _, b := range router.BreakerStates() {
+					out = append(out, console.Breaker{Tenant: b[0], Provider: b[1], State: b[2]})
+				}
+				return out
+			},
+		}
+		if rdb != nil {
+			opts.Redis = rdb
+		}
+		if cfg.SeedDemo {
+			opts.DemoKeys = map[string]string{}
+			for id, key := range console.DemoKeys {
+				if t, ok := tenants.Lookup(key); ok && t.ID == id {
+					opts.DemoKeys[id] = key
+				}
+			}
+		}
+		if seed, err := hex.DecodeString(os.Getenv("AUDIT_SIGNING_KEY")); err == nil && len(seed) == ed25519.SeedSize {
+			opts.SigningKey = ed25519.NewKeyFromSeed(seed)
+		}
+		con = console.New(opts)
+		log.Info("console enabled on the admin listener", "path", "/console/")
+	}
+
+	srv = server.New(server.Deps{
 		Cfg:         cfg,
 		Log:         log,
 		Tenants:     tenants,
@@ -177,7 +222,8 @@ func run(log *slog.Logger) error {
 		Sessions:    sessions,
 		Nonces:      sessions,
 		Scanner:     scanner,
-		Router:      provider.NewRouter(providers, breaker.Config{}, cfg.HeaderTimeout),
+		Router:      router,
+		Console:     con,
 		Events:      publisher,
 		Audit:       audit.NewWriter(auditStore, 16384, 256, 5*time.Millisecond, log),
 		Models:      models,

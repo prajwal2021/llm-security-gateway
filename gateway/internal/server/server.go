@@ -18,6 +18,7 @@ import (
 	"github.com/llm-security-gateway/gateway/internal/audit"
 	"github.com/llm-security-gateway/gateway/internal/auth"
 	"github.com/llm-security-gateway/gateway/internal/config"
+	"github.com/llm-security-gateway/gateway/internal/console"
 	"github.com/llm-security-gateway/gateway/internal/events"
 	"github.com/llm-security-gateway/gateway/internal/guard"
 	"github.com/llm-security-gateway/gateway/internal/oai"
@@ -43,6 +44,9 @@ type Deps struct {
 	Events   events.Publisher
 	Audit    *audit.Writer
 	Models   []string
+	// Console, when set, is mounted on the admin listener and told about every
+	// finished request.
+	Console *console.Console
 	// ReadyChecks are consulted by /readyz in addition to the built-in ones.
 	ReadyChecks map[string]func(context.Context) error
 }
@@ -136,8 +140,34 @@ func New(d Deps) *Server {
 	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
 	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
 	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	if d.Console != nil {
+		// Same listener as metrics and pprof: reachable by operators inside
+		// the cluster, never through the public address.
+		mux.Handle("/console", d.Console.Handler())
+		mux.Handle("/console/", d.Console.Handler())
+	}
 	s.admin = &http.Server{Addr: d.Cfg.AdminAddr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	return s
+}
+
+// DepStatus is the last known state of each degradable dependency.
+func (s *Server) DepStatus() map[string]string {
+	st, _ := s.depStatus.Load().(map[string]string)
+	out := make(map[string]string, len(st))
+	for k, v := range st {
+		out[k] = v
+	}
+	return out
+}
+
+// InflightCounts is the number of open requests per tenant on this replica.
+func (s *Server) InflightCounts() map[string]int64 {
+	out := map[string]int64{}
+	s.inflight.Range(func(k, v any) bool {
+		out[k.(string)] = v.(*atomic.Int64).Load()
+		return true
+	})
+	return out
 }
 
 // App exposes the Fiber app for tests.
