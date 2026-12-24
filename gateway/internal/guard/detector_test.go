@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -86,5 +87,34 @@ func TestClientTreatsEveryFailureAsAnError(t *testing.T) {
 	}
 	if _, err := NewClient("http://127.0.0.1:1", 200*time.Millisecond).Scan(context.Background(), scanReq(1)); err == nil {
 		t.Error("connection refused: no error")
+	}
+}
+
+func TestClientSendsItsRemainingBudget(t *testing.T) {
+	var header string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		header = r.Header.Get(DeadlineHeader)
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = w.Write([]byte(`{"request_id":"r","results":[{"id":"m","injection":{"score":0.1}}]}`))
+	}))
+	defer srv.Close()
+
+	// The client's own timeout is the budget when the caller has none.
+	if _, err := NewClient(srv.URL, 800*time.Millisecond).Scan(context.Background(), scanReq(1)); err != nil {
+		t.Fatal(err)
+	}
+	ms, err := strconv.Atoi(header)
+	if err != nil || ms <= 0 || ms > 800 {
+		t.Fatalf("deadline header = %q, want a value in (0, 800]", header)
+	}
+
+	// A caller with less time left wins: the detector must not work past it.
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := NewClient(srv.URL, 800*time.Millisecond).Scan(ctx, scanReq(1)); err != nil {
+		t.Fatal(err)
+	}
+	if ms, _ := strconv.Atoi(header); ms <= 0 || ms > 200 {
+		t.Fatalf("deadline header = %q, want a value in (0, 200]", header)
 	}
 }

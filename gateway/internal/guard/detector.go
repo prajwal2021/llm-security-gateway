@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -61,6 +62,15 @@ type SegmentResult struct {
 	Jailbreak  *ScoreResult `json:"jailbreak"`
 	PII        *PIIResult   `json:"pii"`
 	Heuristics []string     `json:"heuristics"`
+	// Risk is the detector's calibrated fusion of the two scores. Present
+	// only when both checks ran. Recorded, not enforced: see Signals.RiskScore.
+	Risk *RiskResult `json:"risk"`
+}
+
+// RiskResult is the fused, calibrated probability that a segment is an attack.
+type RiskResult struct {
+	Score float64 `json:"score"`
+	Model string  `json:"model"`
 }
 
 // ScanResponse is the detector's reply.
@@ -95,6 +105,9 @@ func NewClient(baseURL string, timeout time.Duration) *Client {
 	return &Client{url: baseURL + "/v1/scan", timeout: timeout, hc: &http.Client{Transport: tr}}
 }
 
+// DeadlineHeader carries the caller's remaining budget in milliseconds.
+const DeadlineHeader = "X-LLMSec-Deadline-Ms"
+
 // Scan implements Scanner.
 func (c *Client) Scan(ctx context.Context, req *ScanRequest) (*ScanResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
@@ -109,6 +122,13 @@ func (c *Client) Scan(ctx context.Context, req *ScanRequest) (*ScanResponse, err
 		return nil, err
 	}
 	hreq.Header.Set("Content-Type", "application/json")
+	// Tell the detector how long this call will wait, so it can drop the work
+	// when the budget is spent instead of finishing it for nobody.
+	if dl, ok := ctx.Deadline(); ok {
+		if ms := time.Until(dl).Milliseconds(); ms > 0 {
+			hreq.Header.Set(DeadlineHeader, strconv.FormatInt(ms, 10))
+		}
+	}
 	otel.GetTextMapPropagator().Inject(ctx, propagation.HeaderCarrier(hreq.Header))
 
 	resp, err := c.hc.Do(hreq)

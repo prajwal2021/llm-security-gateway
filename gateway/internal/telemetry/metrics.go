@@ -42,6 +42,11 @@ var (
 		Name: "llmsec_gateway_guard_duration_seconds", Help: "Time spent in a guard stage.", Buckets: fastBuckets,
 	}, []string{"check"})
 
+	RiskScore = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name: "llmsec_gateway_risk_score", Help: "Detector's fused risk score per request (observed, not enforced).",
+		Buckets: []float64{0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99},
+	}, []string{"tenant"})
+
 	Detections = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "llmsec_gateway_detections_total", Help: "Guard findings by type and action taken.",
 	}, []string{"tenant", "type", "action"})

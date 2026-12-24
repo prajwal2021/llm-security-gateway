@@ -41,10 +41,15 @@ const (
 type Signals struct {
 	InjectionScore float64
 	JailbreakScore float64
-	Heuristics     []string
-	PIICounts      map[string]int // entity type -> occurrences detected
-	SessionState   string
-	DetectorError  bool
+	// RiskScore is the detector's fused score (max over segments, 0 when the
+	// detector sent none). Decide does not read it: it is exported as a metric
+	// and a span attribute so a threshold can be chosen from real traffic
+	// before any policy is allowed to act on it.
+	RiskScore     float64
+	Heuristics    []string
+	PIICounts     map[string]int // entity type -> occurrences detected
+	SessionState  string
+	DetectorError bool
 }
 
 func (s Signals) piiTotal() int {
@@ -201,6 +206,9 @@ func Inspect(ctx context.Context, sc Scanner, t *tenant.Tenant, req *oai.ChatReq
 		}
 		if r.Jailbreak != nil && r.Jailbreak.Score > v.JailbreakScore {
 			v.JailbreakScore = r.Jailbreak.Score
+		}
+		if r.Risk != nil && r.Risk.Score > v.RiskScore {
+			v.RiskScore = r.Risk.Score
 		}
 		for _, h := range r.Heuristics {
 			heur[h] = struct{}{}

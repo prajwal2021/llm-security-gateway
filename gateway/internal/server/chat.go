@@ -124,11 +124,15 @@ func (s *Server) chat(c *fiber.Ctx) error {
 	v := rs.verdict
 	// Scores and counts go on the span; prompt text never does. Traces are
 	// read by far more people than are allowed to read customer prompts.
+	if !v.DetectorError {
+		telemetry.RiskScore.WithLabelValues(t.ID).Observe(v.RiskScore)
+	}
 	gspan.SetAttributes(
 		attribute.String("llmsec.decision", v.Decision),
 		attribute.String("llmsec.reason", v.Reason),
 		attribute.Float64("llmsec.injection_score", v.InjectionScore),
 		attribute.Float64("llmsec.jailbreak_score", v.JailbreakScore),
+		attribute.Float64("llmsec.risk_score", v.RiskScore),
 		attribute.String("llmsec.session_state", v.SessionState),
 		attribute.Bool("llmsec.detector_error", v.DetectorError),
 	)

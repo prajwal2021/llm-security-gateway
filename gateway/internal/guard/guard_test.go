@@ -562,3 +562,26 @@ func TestStreamFilterCountsAndModes(t *testing.T) {
 		t.Fatalf("leading whitespace: %q", c)
 	}
 }
+
+// The fused risk score is recorded and must not change a decision: it has no
+// threshold chosen from real traffic yet.
+func TestRiskScoreIsRecordedButNeverDecides(t *testing.T) {
+	sc := &fakeScanner{fn: func(req *ScanRequest) (*ScanResponse, error) {
+		resp := &ScanResponse{}
+		for i, s := range req.Segments {
+			resp.Results = append(resp.Results, SegmentResult{
+				ID: s.ID, Injection: &ScoreResult{Score: 0.1}, Jailbreak: &ScoreResult{Score: 0.1},
+				Risk: &RiskResult{Score: 0.5 + 0.49*float64(i), Model: "fusion-v1"},
+			})
+		}
+		return resp, nil
+	}}
+	body := `{"model":"m","messages":[{"role":"user","content":"one"},{"role":"user","content":"two"}]}`
+	v := Inspect(context.Background(), sc, newTenant(t, base), parse(t, body), "r", "")
+	if v.RiskScore != 0.99 {
+		t.Fatalf("RiskScore = %v, want the maximum over segments (0.99)", v.RiskScore)
+	}
+	if v.Decision != DecisionAllow {
+		t.Fatalf("decision = %q: a high risk score alone must not block", v.Decision)
+	}
+}
